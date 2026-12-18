@@ -1,0 +1,35 @@
+[package]
+name = "terai"
+version = "0.1.1"
+description = "TerAI — a monochrome, Discord-style desktop chat client for pi"
+authors = ["Galaxib (https://github.com/Galaxib)"]
+license = "MIT"
+repository = "https://github.com/Galaxib/terai"
+edition = "2021"
+
+[lib]
+name = "terai_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-updater = "2"
+tauri-plugin-process = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
+windows-core = "0.62"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true

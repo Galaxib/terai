@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>TerAI</title>
+    <script>
+      // Apply the saved theme before first paint to avoid a flash of the wrong theme.
+      (function () {
+        var backgrounds = {
+          midnight: '#19191c',
+          slate: '#141922',
+          ember: '#1b1817',
+          moss: '#161d19',
+          daylight: '#f7f7f8',
+          paper: '#fbf7ef',
+          mist: '#f4f7fb',
+          sage: '#f5f8f4',
+        };
+        try {
+          var saved = JSON.parse(localStorage.getItem('terai.settings') || '{}');
+          var t = saved && typeof saved.theme === 'string' && backgrounds[saved.theme] ? saved.theme : 'midnight';
+          document.documentElement.dataset.theme = t;
+          document.documentElement.style.background = backgrounds[t];
+        } catch (e) {
+          document.documentElement.dataset.theme = 'midnight';
+        }
+      })();
+    </script>
+    <style>
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        background: var(--bg-chat, #19191c);
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,38 @@
+{
+  "name": "terai",
+  "private": true,
+  "version": "0.1.1",
+  "type": "module",
+  "description": "TerAI — a monochrome, Discord-style desktop chat client for the pi coding agent",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "tauri": "tauri",
+    "themes": "node scripts/themes.mjs",
+    "payload": "node scripts/make-pi-payload.mjs"
+  },
+  "dependencies": {
+    "@lucide/svelte": "^1.93.0",
+    "@tauri-apps/api": "^2.13.0",
+    "@tauri-apps/plugin-dialog": "^2.9.0",
+    "@tauri-apps/plugin-process": "^2.4.0",
+    "@tauri-apps/plugin-updater": "^2.14.1",
+    "highlight.js": "^11.13.0",
+    "markdown-it": "^15.1.0"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "^7.3.3",
+    "@tauri-apps/cli": "^2.13.1",
+    "@types/markdown-it": "^14.2.0",
+    "svelte": "^5.61.1",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.4"
+  },
+  "license": "MIT",
+  "author": "Galaxib (https://github.com/Galaxib)",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Galaxib/terai.git"
+  }
+}
