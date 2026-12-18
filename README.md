@@ -50,4 +50,6 @@ See [`docs/DEVELOPING.md`](docs/DEVELOPING.md) for building the installer, bundl
 
 Made by **Galaxib** ([@Galaxib](https://github.com/Galaxib)). Big thanks to the people who made the tools this toy leans on: **pi** (Earendil Inc.), **Tauri**, **Svelte**, **Vite**, **Lucide**, **highlight.js**, **markdown-it**, and **Node.js**. Built mostly for the joy of making something silly and useful at the same time.
 
+Inside the app, **Settings → About → Credits & licenses** shows the same acknowledgements with quick links to each project and license.
+
 If you send the installer to a friend, send `LICENSE`, `THIRD-PARTY-NOTICES.md` and the `licenses/` folder along with it — that keeps the third-party licenses happy. :)

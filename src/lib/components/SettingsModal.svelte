@@ -1,8 +1,9 @@
 <script lang="ts">
-  import { X, FolderOpen, Upload, RotateCcw, Check } from '@lucide/svelte';
+  import { X, FolderOpen, Upload, RotateCcw, Check, Heart } from '@lucide/svelte';
   import Modal from './Modal.svelte';
   import Avatar from './Avatar.svelte';
   import AvatarCropper from './AvatarCropper.svelte';
+  import CreditsModal from './CreditsModal.svelte';
   import { app } from '../state.svelte';
   import { closePicker, applySettings, pickWorkspaceFolder, changeWorkspace } from '../session';
   import { fileToProfileSource } from '../images';
@@ -25,6 +26,7 @@
 
   let photoTarget: PhotoTarget = 'user';
   let saveError = $state('');
+  let showCredits = $state(false);
   let photoInput: HTMLInputElement | undefined;
   let crop = $state.raw<{ target: PhotoTarget; src: string } | null>(null);
 
@@ -295,6 +297,9 @@
           <span>Home</span><span>{app.home || '—'}</span>
           <span>Workspace</span><span>{app.workspace || '—'}</span>
         </div>
+        <div class="about-actions">
+          <button type="button" class="btn ghost small" onclick={() => (showCredits = true)}><Heart size={13} /> Credits &amp; licenses</button>
+        </div>
       </div>
     </div>
 
@@ -315,6 +320,10 @@
     onApply={applyCrop}
     onCancel={() => (crop = null)}
   />
+{/if}
+
+{#if showCredits}
+  <CreditsModal onclose={() => (showCredits = false)} />
 {/if}
 
 <style>
@@ -683,6 +692,11 @@
   }
   .radio-row input {
     accent-color: var(--accent);
+  }
+  .about-actions {
+    display: flex;
+    gap: 6px;
+    margin-top: 8px;
   }
   .about-grid {
     display: grid;
