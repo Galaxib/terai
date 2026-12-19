@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { invoke } from '@tauri-apps/api/core';
   import Sidebar from './lib/components/Sidebar.svelte';
   import UpdateBanner from './lib/components/UpdateBanner.svelte';
   import TabBar from './lib/components/TabBar.svelte';
@@ -22,6 +23,7 @@
   import type { CtxMenuItem } from './lib/types';
 
   let textMenu = $state.raw<{ x: number; y: number; items: CtxMenuItem[] } | null>(null);
+  let appliedGlassKey: string | null = null;
 
   onMount(() => {
     void initApp();
@@ -30,12 +32,25 @@
 
   $effect(() => {
     const root = document.documentElement;
-    root.dataset.theme = themeById(app.settings.theme).id;
+    const theme = themeById(app.settings.theme);
+    root.dataset.theme = theme.id;
+    const glass = !!app.settings.glass;
+    root.classList.toggle('glass', glass);
     // drop the pre-paint inline background so the themed CSS variable takes over
     root.style.removeProperty('background');
     const rm = app.settings.reduceMotion;
     root.classList.toggle('reduce-motion', rm === true);
     root.classList.toggle('force-motion', rm === false);
+
+    // Native frosted-glass window backdrop (Windows Acrylic). Only call when the
+    // toggle or the light/dark mode actually changes while glass is on.
+    const glassKey = glass ? `on:${theme.mode}` : 'off';
+    if (glassKey !== appliedGlassKey && (window as any).__TAURI_INTERNALS__) {
+      appliedGlassKey = glassKey;
+      void invoke('set_window_glass', { enabled: glass, dark: theme.mode === 'dark' }).catch((err) => {
+        console.warn('Could not apply frosted-glass window effect:', err);
+      });
+    }
   });
 
   function closeTextMenu() {

@@ -77,6 +77,7 @@ The in-app updater uses Tauri's signed updater with the NSIS installer itself as
 - Settings, workspace choice and cached UI state: WebView local storage for `com.terai.app` (including `terai.settings`, `terai.themes`/`terai.archived`, `terai.updateFeed`)
 - Window size/position: `%APPDATA%\com.terai.app\window-state.json`
 - Conversations and credentials: pi's own store (`%USERPROFILE%\.pi\agent`, shared with the pi CLI)
+- Non-image file attachments: saved under `%APPDATA%\com.terai.app\attachments\<timestamp-seq>\<filename>` and referenced by absolute path in the prompt so pi can read them with its tools (images still travel natively as vision attachments). The feed auto-follows while content grows (including auto-expanded live thinking blocks), and pauses only when the user scrolls up.
 - Session stats / usage tube: read from pi RPC `get_session_stats` (`contextUsage`) and refreshed on settle, compaction, model changes, aborts and retries.
 
 ## Publishing to GitHub (checklist)

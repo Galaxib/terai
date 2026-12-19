@@ -774,6 +774,224 @@ fn delete_session(path: String) -> Result<(), String> {
     Ok(())
 }
 
+static ATTACHMENT_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn attachments_root(app: &AppHandle) -> Result<PathBuf, String> {
+    let base = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("App data folder unavailable: {e}"))?;
+    Ok(base.join("attachments"))
+}
+
+fn sanitize_attachment_name(name: &str) -> String {
+    let base = Path::new(name)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("file");
+    let cleaned: String = base
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim_matches(|c: char| c == '.' || c == ' ').to_string();
+    if trimmed.is_empty() {
+        "file".to_string()
+    } else {
+        trimmed.chars().take(140).collect()
+    }
+}
+
+const MAX_ATTACHMENT_BYTES: u64 = 80 * 1024 * 1024;
+
+#[derive(Serialize)]
+struct SavedAttachment {
+    name: String,
+    path: String,
+    size: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ClipboardFile {
+    path: String,
+    name: String,
+    is_dir: bool,
+    size: u64,
+}
+
+fn new_attachment_dest(app: &AppHandle, name: &str) -> Result<(PathBuf, String), String> {
+    let root = attachments_root(app)?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let seq = ATTACHMENT_SEQ.fetch_add(1, Ordering::SeqCst);
+    let dir = root.join(format!("{stamp}-{seq}"));
+    fs::create_dir_all(&dir).map_err(|e| format!("Could not create attachments folder: {e}"))?;
+    let safe = sanitize_attachment_name(name);
+    Ok((dir.join(&safe), safe))
+}
+
+/// Save any uploaded/pasted/dropped file into the app's attachments folder so the
+/// agent can read it with its normal tools. Returns the absolute path.
+#[tauri::command]
+fn save_attachment(app: AppHandle, name: String, data_base64: String) -> Result<SavedAttachment, String> {
+    use base64::Engine as _;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data_base64.as_bytes())
+        .map_err(|e| format!("Invalid file data: {e}"))?;
+    if bytes.len() as u64 > MAX_ATTACHMENT_BYTES {
+        return Err("File is too large (max 80 MB)".to_string());
+    }
+    let (dest, safe) = new_attachment_dest(&app, &name)?;
+    if let Err(e) = fs::write(&dest, &bytes) {
+        if let Some(parent) = dest.parent() {
+            let _ = fs::remove_dir_all(parent);
+        }
+        return Err(format!("Could not save file: {e}"));
+    }
+    Ok(SavedAttachment {
+        name: safe,
+        path: dest.to_string_lossy().to_string(),
+        size: bytes.len() as u64,
+    })
+}
+
+#[cfg(windows)]
+fn clipboard_drop_paths() -> Vec<String> {
+    use windows_sys::Win32::System::DataExchange::{
+        CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
+    };
+    use windows_sys::Win32::UI::Shell::{DragQueryFileW, HDROP};
+    const CF_HDROP: u32 = 15;
+    unsafe {
+        if IsClipboardFormatAvailable(CF_HDROP) == 0 {
+            return Vec::new();
+        }
+        if OpenClipboard(std::ptr::null_mut()) == 0 {
+            return Vec::new();
+        }
+        let handle = GetClipboardData(CF_HDROP);
+        let mut paths = Vec::new();
+        if !handle.is_null() {
+            let hdrop = handle as HDROP;
+            let count = DragQueryFileW(hdrop, u32::MAX, std::ptr::null_mut(), 0);
+            for i in 0..count {
+                let len = DragQueryFileW(hdrop, i, std::ptr::null_mut(), 0);
+                if len == 0 {
+                    continue;
+                }
+                let mut buf = vec![0u16; len as usize + 1];
+                let got = DragQueryFileW(hdrop, i, buf.as_mut_ptr(), buf.len() as u32);
+                if got == 0 {
+                    continue;
+                }
+                buf.truncate(got as usize);
+                if let Ok(text) = String::from_utf16(&buf) {
+                    paths.push(text);
+                }
+            }
+        }
+        let _ = CloseClipboard();
+        paths
+    }
+}
+
+#[cfg(not(windows))]
+fn clipboard_drop_paths() -> Vec<String> {
+    Vec::new()
+}
+
+/// List files/folders currently on the clipboard as an Explorer-style file drop.
+#[tauri::command]
+fn list_clipboard_files() -> Vec<ClipboardFile> {
+    clipboard_drop_paths()
+        .into_iter()
+        .map(|path| {
+            let p = PathBuf::from(&path);
+            let name = p
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("file")
+                .to_string();
+            let (is_dir, size) = match fs::metadata(&p) {
+                Ok(meta) => (meta.is_dir(), if meta.is_dir() { 0 } else { meta.len() }),
+                Err(_) => (false, 0),
+            };
+            ClipboardFile {
+                path,
+                name,
+                is_dir,
+                size,
+            }
+        })
+        .collect()
+}
+
+/// Copy a file that already exists on disk (e.g. pasted from Explorer's clipboard)
+/// into the attachments folder without sending its bytes through JS.
+#[tauri::command]
+fn save_attachment_from_path(app: AppHandle, path: String) -> Result<SavedAttachment, String> {
+    let src = PathBuf::from(&path);
+    let meta = fs::metadata(&src).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => "File not found".to_string(),
+        std::io::ErrorKind::PermissionDenied => "Permission denied".to_string(),
+        _ => format!("Could not read file: {e}"),
+    })?;
+    if meta.is_dir() {
+        return Err("Folders can't be attached — select individual files".to_string());
+    }
+    if meta.len() > MAX_ATTACHMENT_BYTES {
+        return Err("File is too large (max 80 MB)".to_string());
+    }
+    let name = src
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("file");
+    let (dest, safe) = new_attachment_dest(&app, name)?;
+    let copied = match fs::copy(&src, &dest) {
+        Ok(n) => n,
+        Err(e) => {
+            if let Some(parent) = dest.parent() {
+                let _ = fs::remove_dir_all(parent);
+            }
+            return Err(match e.kind() {
+                std::io::ErrorKind::PermissionDenied => "Permission denied".to_string(),
+                _ => format!("Could not copy file: {e}"),
+            });
+        }
+    };
+    Ok(SavedAttachment {
+        name: safe,
+        path: dest.to_string_lossy().to_string(),
+        size: copied,
+    })
+}
+
+/// Remove a previously staged attachment (only files inside the attachments folder).
+#[tauri::command]
+fn remove_attachment(app: AppHandle, path: String) -> Result<(), String> {
+    let root = attachments_root(&app)?;
+    let root_c = fs::canonicalize(&root).map_err(|e| format!("Attachments folder unavailable: {e}"))?;
+    let target = fs::canonicalize(&path).map_err(|e| format!("File not found: {e}"))?;
+    if !target.starts_with(&root_c) {
+        return Err("Refusing to remove a file outside the attachments folder".to_string());
+    }
+    fs::remove_file(&target).map_err(|e| format!("Could not remove file: {e}"))?;
+    if let Some(parent) = target.parent() {
+        if parent != root_c {
+            let _ = fs::remove_dir(parent);
+        }
+    }
+    Ok(())
+}
+
 /// Turn off browser-style WebView2 menus and browser shortcut keys so the app
 /// behaves like a desktop application instead of a web page.
 #[cfg(windows)]
@@ -944,6 +1162,34 @@ fn get_app_version(app: AppHandle) -> String {
     app.package_info().version.to_string()
 }
 
+/// Turn the native window's frosted-glass backdrop on or off. The window is
+/// created transparent, so the Acrylic backdrop blurs whatever is behind the
+/// app while the web UI paints translucent surfaces on top.
+#[tauri::command]
+fn set_window_glass(window: tauri::WebviewWindow, enabled: bool, dark: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use tauri::window::{Effect, EffectsBuilder};
+        if enabled {
+            let theme = if dark { tauri::Theme::Dark } else { tauri::Theme::Light };
+            window.set_theme(Some(theme)).map_err(|e| e.to_string())?;
+            window
+                .set_effects(EffectsBuilder::new().effect(Effect::Acrylic).build())
+                .map_err(|e| e.to_string())?;
+        } else {
+            let clear: Option<tauri::utils::config::WindowEffectsConfig> = None;
+            window.set_effects(clear).map_err(|e| e.to_string())?;
+            window.set_theme(None).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (window, enabled, dark);
+        Ok(())
+    }
+}
+
 pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -957,11 +1203,16 @@ pub fn run() {
             get_pi_info,
             list_sessions,
             delete_session,
+            save_attachment,
+            save_attachment_from_path,
+            list_clipboard_files,
+            remove_attachment,
             open_url,
             open_pi_login,
             check_update,
             install_update,
-            get_app_version
+            get_app_version,
+            set_window_glass
         ])
         .setup(|app| {
             restore_window_state(app.handle());

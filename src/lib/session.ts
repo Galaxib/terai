@@ -13,6 +13,7 @@ import type {
   PiMessage,
   PiStateResponse,
   PickerState,
+  PromptFileRef,
   SessionInfo,
   SessionStats,
   StoredSettings,
@@ -267,6 +268,7 @@ export function hydrateLocalState() {
         userAvatarDataUrl: typeof s.userAvatarDataUrl === 'string' ? s.userAvatarDataUrl : null,
         userStatus: typeof s.userStatus === 'string' ? s.userStatus : '',
         theme: typeof s.theme === 'string' && THEMES.some((t) => t.id === s.theme) ? s.theme : DEFAULT_THEME,
+        glass: typeof s.glass === 'boolean' ? s.glass : false,
         reduceMotion: typeof s.reduceMotion === 'boolean' ? s.reduceMotion : null,
         workspace: typeof s.workspace === 'string' ? s.workspace : '',
       };
@@ -314,6 +316,7 @@ export function applySettings(next: Partial<StoredSettings>): boolean {
   if (!merged.userName?.trim()) merged.userName = 'You';
   merged.userStatus = (merged.userStatus || '').trim();
   merged.theme = themeById(merged.theme).id;
+  merged.glass = !!merged.glass;
   app.settings = merged;
   if (merged.workspace) {
     app.workspace = merged.workspace;
@@ -969,11 +972,22 @@ function handlePiEvent(ev: any) {
 /* actions                                                             */
 /* ------------------------------------------------------------------ */
 
-export async function sendMessage(rawText: string, images: ImageContent[]): Promise<boolean> {
-  const text = rawText.trim();
-  if (!text && images.length === 0) return false;
+export function fileSizeLabel(n: number): string {
+  if (!isFinite(n) || n < 0) return '';
+  if (n >= 1048576) return `${(n / 1048576).toFixed(1)} MB`;
+  if (n >= 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${n} B`;
+}
 
-  if (text.startsWith('/') && images.length === 0) {
+export async function sendMessage(
+  rawText: string,
+  images: ImageContent[],
+  files: PromptFileRef[] = [],
+): Promise<boolean> {
+  const text = rawText.trim();
+  if (!text && images.length === 0 && files.length === 0) return false;
+
+  if (text.startsWith('/') && images.length === 0 && files.length === 0) {
     const m = /^\/([^\s]+)(?:\s+([\s\S]*))?$/.exec(text);
     if (m) {
       const name = m[1].toLowerCase();
@@ -986,6 +1000,14 @@ export async function sendMessage(rawText: string, images: ImageContent[]): Prom
   }
 
   let message = text;
+  if (files.length) {
+    const lines = files.map((f) => {
+      const size = typeof f.size === 'number' ? `, ${fileSizeLabel(f.size)}` : '';
+      return `- ${f.path} (${f.name}${size})`;
+    });
+    const block = `[Attached files — saved on disk; use your tools to read them if relevant:\n${lines.join('\n')}]`;
+    message = message ? `${block}\n\n${message}` : block;
+  }
   const pendingReply = app.replyTo;
   if (pendingReply) {
     const quote = pendingReply.text.replace(/\s+/g, ' ').trim().slice(0, 140);

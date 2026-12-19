@@ -11,10 +11,15 @@
   import ProcessingIcon from './icons/ProcessingIcon.svelte';
 
   let feedEl: HTMLDivElement;
+  let feedInnerEl: HTMLDivElement;
   let showBtnEl: HTMLButtonElement | undefined;
-  let atBottom = $state(true);
+  let following = $state(true);
   let showJump = $state(false);
   let lastPin = -1;
+  let lastLoaded = -1;
+  let lastAutoScroll = 0;
+  let lastUserIntent = 0;
+  let pointerHeld = false;
 
   let rows = $derived(
     buildRows({
@@ -46,7 +51,16 @@
         app.model.id === 'unknown'),
   );
 
-  let showTyping = $derived((app.isStreaming && !streamingHasContent) || !!app.retryNote);
+  let hasLiveThinking = $derived(
+    rows.some(
+      (r) =>
+        r.type === 'item' &&
+        r.item.kind === 'assistant' &&
+        !!r.item.streaming &&
+        r.item.thinking.length > 0,
+    ),
+  );
+  let showTyping = $derived(!!app.retryNote || (app.isStreaming && !streamingHasContent && !hasLiveThinking));
   let runningTool = $derived.by(() => {
     const list = Object.values(app.toolExec || {}).filter((x: any) => x && x.status === 'running') as any[];
     return list.length ? list[list.length - 1] : null;
@@ -64,31 +78,89 @@
           : 'Thinking…',
   );
 
+  function markUserIntent() {
+    lastUserIntent = performance.now();
+  }
+  function onFeedPointerDown() {
+    pointerHeld = true;
+  }
+  function onFeedPointerMove() {
+    if (pointerHeld) markUserIntent();
+  }
+  function onWindowPointerUp() {
+    pointerHeld = false;
+  }
+  function onWindowKeydown(e: KeyboardEvent) {
+    const t = e.target as HTMLElement | null;
+    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+    if (['PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown', ' '].includes(e.key)) markUserIntent();
+  }
+
+  function stickToBottom() {
+    if (!feedEl) return;
+    lastAutoScroll = performance.now();
+    feedEl.scrollTop = feedEl.scrollHeight;
+    requestAnimationFrame(() => {
+      if (!feedEl || !following) return;
+      const target = feedEl.scrollHeight - feedEl.clientHeight;
+      if (Math.abs(feedEl.scrollTop - target) > 1) {
+        lastAutoScroll = performance.now();
+        feedEl.scrollTop = feedEl.scrollHeight;
+      }
+    });
+  }
+
   function onScroll() {
     if (!feedEl) return;
     const dist = feedEl.scrollHeight - feedEl.scrollTop - feedEl.clientHeight;
-    atBottom = dist < 90;
-    if (atBottom) showJump = false;
-  }
-
-  $effect(() => {
-    const rev = app.scrollRev;
-    const pin = app.pinBottomRev;
-    if (!feedEl) return;
-    if (pin !== lastPin) {
-      lastPin = pin;
-      atBottom = true;
+    const now = performance.now();
+    if (dist <= 40) {
+      if (!following) following = true;
       showJump = false;
-      feedEl.scrollTop = feedEl.scrollHeight;
       return;
     }
-    void rev;
-    if (atBottom) {
-      feedEl.scrollTop = feedEl.scrollHeight;
-      showJump = false;
-    } else {
+    const userCaused = pointerHeld || now - lastUserIntent < 300;
+    if (userCaused) {
+      if (following) following = false;
       showJump = true;
+      return;
     }
+    // Content grew (e.g. live thinking block) while following: stay pinned.
+    if (following && now - lastAutoScroll > 60) stickToBottom();
+  }
+
+  // New session / explicit pin request: resume following and jump to the bottom.
+  $effect(() => {
+    const pin = app.pinBottomRev;
+    const loaded = app.loadedAt;
+    if (!feedEl) return;
+    if (pin !== lastPin || loaded !== lastLoaded) {
+      lastPin = pin;
+      lastLoaded = loaded;
+      following = true;
+      showJump = false;
+      void tick().then(() => stickToBottom());
+    }
+  });
+
+  // Streaming events bump scrollRev; stay pinned while following.
+  $effect(() => {
+    void app.scrollRev;
+    if (!feedEl) return;
+    if (following) stickToBottom();
+    else showJump = true;
+  });
+
+  // Any layout growth (thinking text, tool output, expanding details, images) keeps
+  // the feed pinned to the bottom while following — even without a new event.
+  $effect(() => {
+    if (!feedEl || !feedInnerEl) return;
+    const ro = new ResizeObserver(() => {
+      if (following) stickToBottom();
+    });
+    ro.observe(feedInnerEl);
+    ro.observe(feedEl);
+    return () => ro.disconnect();
   });
 
   // When the feed gets hidden, move keyboard focus somewhere sensible (the reveal button).
@@ -109,18 +181,28 @@
   }
 
   async function jumpToPresent() {
-    atBottom = true;
+    following = true;
     showJump = false;
     await tick();
-    feedEl?.scrollTo({ top: feedEl.scrollHeight, behavior: 'smooth' });
+    stickToBottom();
   }
 </script>
+
+<svelte:window onpointerup={onWindowPointerUp} onkeydown={onWindowKeydown} />
 
 <div class="feed-wrap">
   <div class="feed-viewport">
     <div class="feed-slide" class:hidden={app.messagesHidden} aria-hidden={app.messagesHidden ? 'true' : undefined} inert={app.messagesHidden || undefined}>
-      <div class="feed" bind:this={feedEl} onscroll={onScroll}>
-        <div class="feed-inner">
+      <div
+        class="feed"
+        bind:this={feedEl}
+        onscroll={onScroll}
+        onwheel={markUserIntent}
+        onpointerdown={onFeedPointerDown}
+        onpointermove={onFeedPointerMove}
+        ontouchmove={markUserIntent}
+      >
+        <div class="feed-inner" bind:this={feedInnerEl}>
       {#if app.connectionError}
         <div class="conn-error">
           <div class="conn-title">Not connected to pi</div>

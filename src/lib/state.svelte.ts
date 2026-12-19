@@ -78,6 +78,7 @@ class AppState {
     userAvatarDataUrl: null,
     userStatus: '',
     theme: 'midnight',
+    glass: false,
     reduceMotion: null,
     workspace: '',
   });

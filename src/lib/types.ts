@@ -206,6 +206,7 @@ export interface StoredSettings {
   userAvatarDataUrl: string | null;
   userStatus: string;
   theme: string;
+  glass: boolean;
   reduceMotion: boolean | null;
   workspace: string;
 }
@@ -252,4 +253,10 @@ export interface TabMeta {
   title: string;
   running: boolean;
   errored?: boolean;
+}
+
+export interface PromptFileRef {
+  name: string;
+  path: string;
+  size?: number;
 }

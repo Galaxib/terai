@@ -23,6 +23,7 @@
     app.settings.reduceMotion === true ? 'reduced' : app.settings.reduceMotion === false ? 'full' : 'system',
   );
   let theme = $state(themeById(app.settings.theme).id);
+  let glass = $state(!!app.settings.glass);
 
   let photoTarget: PhotoTarget = 'user';
   let saveError = $state('');
@@ -65,8 +66,18 @@
     document.documentElement.dataset.theme = themeById(app.settings.theme).id;
   }
 
+  function revertGlass() {
+    document.documentElement.classList.toggle('glass', !!app.settings.glass);
+  }
+
+  function toggleGlass() {
+    glass = !glass;
+    document.documentElement.classList.toggle('glass', glass);
+  }
+
   function cancel() {
     revertTheme();
+    revertGlass();
     closePicker();
   }
 
@@ -80,6 +91,7 @@
         userAvatarDataUrl: userAvatar,
         userStatus: userStatus.trim(),
         theme,
+        glass,
         reduceMotion: motion === 'reduced' ? true : motion === 'full' ? false : null,
       });
       if (!ok) {
@@ -98,6 +110,7 @@
     const dir = await pickWorkspaceFolder(app.currentCwd || app.workspace);
     if (!dir) return; // cancelled: keep Settings open with unsaved edits
     revertTheme();
+    revertGlass();
     closePicker();
     await changeWorkspace(dir);
   }
@@ -219,6 +232,25 @@
           {/each}
         </div>
         <div class="set-hint">Click a theme to preview it live. Press Save to keep it, or Cancel to revert.</div>
+        <div class="glass-row">
+          <div class="glass-text">
+            <div class="glass-title">Frosted glass</div>
+            <div class="glass-sub">
+              Translucent window: your desktop shows through softly blurred glass, with a hint of theme color. Off keeps the flat look.
+            </div>
+          </div>
+          <button
+            type="button"
+            class="switch"
+            class:on={glass}
+            role="switch"
+            aria-checked={glass}
+            aria-label="Frosted glass"
+            onclick={toggleGlass}
+          >
+            <span class="knob"></span>
+          </button>
+        </div>
       </div>
 
       <div class="set-section">
@@ -547,6 +579,64 @@
     height: 100%;
     background: var(--accent);
     transition: width 0.2s linear;
+  }
+  .glass-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-top: 2px;
+    padding: 9px 11px;
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    background: var(--bg-well);
+  }
+  .glass-text {
+    flex: 1;
+    min-width: 0;
+  }
+  .glass-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text);
+  }
+  .glass-sub {
+    margin-top: 2px;
+    font-size: 11.5px;
+    line-height: 1.4;
+    color: var(--text-4);
+  }
+  .switch {
+    position: relative;
+    flex: none;
+    width: 38px;
+    height: 22px;
+    border-radius: 999px;
+    background: var(--bg-raised);
+    border: 1px solid var(--border-strong);
+    padding: 0;
+    transition:
+      background-color 0.18s var(--ease),
+      border-color 0.18s var(--ease);
+  }
+  .switch .knob {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: var(--text-3);
+    transition:
+      transform 0.18s var(--ease),
+      background-color 0.18s var(--ease);
+  }
+  .switch.on {
+    background: var(--accent);
+    border-color: var(--accent);
+  }
+  .switch.on .knob {
+    transform: translateX(16px);
+    background: var(--accent-fg);
   }
   .theme-groups {
     display: flex;

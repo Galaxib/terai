@@ -1,16 +1,27 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import { fade, fly, scale } from 'svelte/transition';
-  import { Send, Square, Plus, X, Image as ImageIcon, Reply, Clock } from '@lucide/svelte';
+  import { Send, Square, Plus, X, FileText, Reply, Clock } from '@lucide/svelte';
   import { app } from '../state.svelte';
-  import { sendMessage, abortRun, runBuiltin } from '../session';
+  import { sendMessage, abortRun, runBuiltin, fileSizeLabel } from '../session';
   import { buildPalette, type PaletteOption } from '../commands';
   import { filesToAttachments, type Attachment } from '../images';
-  import type { ImageContent } from '../types';
+  import {
+    saveAttachment,
+    saveAttachmentFromPath,
+    listClipboardFiles,
+    removeAttachment as removeStagedFile,
+    type ClipboardFileInfo,
+  } from '../pi';
+  import type { ImageContent, PromptFileRef } from '../types';
 
   const ROW_H = 46;
 
+  type PendingFile = { id: string; name: string; size: number; path: string };
+  const MAX_FILE_BYTES = 80 * 1024 * 1024;
+
   let attachments = $state<Attachment[]>([]);
+  let fileAttachments = $state<PendingFile[]>([]);
   let inputEl: HTMLTextAreaElement;
   let fileEl: HTMLInputElement;
   let paletteListEl: HTMLDivElement;
@@ -19,11 +30,39 @@
   let sending = $state(false);
   let dragDepth = 0;
 
+  function uid(): string {
+    return crypto.randomUUID?.() ?? Math.random().toString(36).slice(2) + Date.now().toString(36);
+  }
+
+  function errText(e: unknown): string {
+    if (typeof e === 'string') return e;
+    if (e && typeof e === 'object') {
+      const msg = (e as any).message;
+      if (typeof msg === 'string' && msg.trim()) return msg.trim();
+    }
+    return String(e ?? '').trim() || 'Unknown error';
+  }
+
+  function isTauriRuntime(): boolean {
+    return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+  }
+
+  function arrayBufferToBase64(buf: ArrayBuffer): string {
+    const bytes = new Uint8Array(buf);
+    let binary = '';
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      binary += String.fromCharCode.apply(null, Array.from(bytes.subarray(i, i + chunk)));
+    }
+    return btoa(binary);
+  }
+
   let query = $derived(app.composerText.slice(1));
   let paletteOpen = $derived(
     app.composerText.startsWith('/') &&
       !/\s/.test(app.composerText) &&
       attachments.length === 0 &&
+      fileAttachments.length === 0 &&
       !paletteDismissed,
   );
   let options = $derived(paletteOpen ? buildPalette(query, app.commands) : []);
@@ -178,19 +217,22 @@
     if (sending) return;
     const raw = app.composerText;
     const imgs: ImageContent[] = attachments.map((a) => ({ type: 'image', data: a.data, mimeType: a.mimeType }));
-    if (!raw.trim() && imgs.length === 0) return;
+    const fileRefs: PromptFileRef[] = fileAttachments.map((f) => ({ name: f.name, path: f.path, size: f.size }));
+    if (!raw.trim() && imgs.length === 0 && fileRefs.length === 0) return;
 
     const submittedText = raw;
     const submittedIds = new Set(attachments.map((a) => a.id));
     const submittedAttachments = [...attachments];
+    const submittedFileIds = new Set(fileAttachments.map((f) => f.id));
     sending = true;
     try {
-      const ok = await sendMessage(raw, imgs);
+      const ok = await sendMessage(raw, imgs, fileRefs);
       if (ok) {
         // Only clear what was actually submitted; keep anything typed/attached while sending.
         if (app.composerText === submittedText) app.composerText = '';
         for (const a of submittedAttachments) if (a.previewUrl.startsWith('blob:')) URL.revokeObjectURL(a.previewUrl);
         attachments = attachments.filter((a) => !submittedIds.has(a.id));
+        fileAttachments = fileAttachments.filter((f) => !submittedFileIds.has(f.id));
         paletteDismissed = false;
         selected = 0;
         await tick();
@@ -202,20 +244,101 @@
     }
   }
 
-  async function addFiles(files: File[]) {
-    if (!files.length) return;
-    const imageFiles = files.filter((f) => f.type.startsWith('image/'));
-    if (!imageFiles.length) {
-      app.toast('Only images can be attached');
-      return;
+  async function addFiles(files: File[], clipboardInfos: ClipboardFileInfo[] = []) {
+    if (!files.length && !clipboardInfos.length) return;
+    const newImages: Attachment[] = [];
+    const newFiles: PendingFile[] = [];
+    const usedNative = new Set<number>();
+    const nativeErrors = new Map<string, string>();
+
+    const matchNative = (name: string): ClipboardFileInfo | null => {
+      if (!clipboardInfos.length) return null;
+      for (let i = 0; i < clipboardInfos.length; i++) {
+        if (!usedNative.has(i) && clipboardInfos[i].name === name) {
+          usedNative.add(i);
+          return clipboardInfos[i];
+        }
+      }
+      return null;
+    };
+
+    const copyNative = async (info: ClipboardFileInfo, fallbackSize: number): Promise<PendingFile | null> => {
+      try {
+        const saved = await saveAttachmentFromPath(info.path);
+        return { id: uid(), name: saved.name, size: saved.size ?? fallbackSize, path: saved.path };
+      } catch (e) {
+        nativeErrors.set(info.path, errText(e));
+        return null;
+      }
+    };
+
+    for (const f of files) {
+      const label = f.name || 'file';
+      const native = matchNative(label);
+      if (f.type.startsWith('image/')) {
+        try {
+          const atts = await filesToAttachments([f]);
+          if (atts.length) {
+            newImages.push(atts[0]);
+            continue;
+          }
+        } catch {
+          /* fall through and save the original file instead */
+        }
+      }
+      if (native) {
+        if (native.isDir) {
+          app.toast(`"${native.name || label}" is a folder — folders can't be attached`);
+          continue;
+        }
+        const size = native.size || f.size;
+        if (size > MAX_FILE_BYTES) {
+          app.toast(`"${label}" is too large (max 80 MB)`);
+          continue;
+        }
+        // Explorer-pasted files: copy straight from the real path in Rust.
+        const copied = await copyNative(native, size);
+        if (copied) {
+          newFiles.push(copied);
+          continue;
+        }
+        // Native copy failed (rare/virtual path) — try reading the browser File below.
+      }
+      if (f.size > MAX_FILE_BYTES) {
+        app.toast(`"${label}" is too large (max 80 MB)`);
+        continue;
+      }
+      try {
+        const buf = await f.arrayBuffer();
+        const saved = await saveAttachment(label, arrayBufferToBase64(buf));
+        newFiles.push({ id: uid(), name: saved.name, size: saved.size ?? f.size, path: saved.path });
+      } catch (e) {
+        const reason = (native && nativeErrors.get(native.path)) || errText(e);
+        app.toast(`Could not attach "${label}": ${reason}`);
+      }
     }
-    const atts = await filesToAttachments(imageFiles);
-    if (atts.length) {
-      attachments = [...attachments, ...atts];
-      inputEl?.focus();
-    } else {
-      app.toast('Could not read those images');
+
+    // Clipboard file-drop entries that WebView2 didn't surface as File objects.
+    for (let i = 0; i < clipboardInfos.length; i++) {
+      if (usedNative.has(i)) continue;
+      const info = clipboardInfos[i];
+      const label = info.name || 'file';
+      if (info.isDir) {
+        app.toast(`"${label}" is a folder — folders can't be attached`);
+        continue;
+      }
+      if (info.size > MAX_FILE_BYTES) {
+        app.toast(`"${label}" is too large (max 80 MB)`);
+        continue;
+      }
+      const copied = await copyNative(info, info.size);
+      if (copied) newFiles.push(copied);
+      else app.toast(`Could not attach "${label}": ${nativeErrors.get(info.path) || 'Could not read file'}`);
     }
+
+    if (newImages.length) attachments = [...attachments, ...newImages];
+    if (newFiles.length) fileAttachments = [...fileAttachments, ...newFiles];
+    if (newImages.length || newFiles.length) inputEl?.focus();
   }
 
   function onFilePick(e: Event) {
@@ -231,20 +354,57 @@
     attachments = attachments.filter((a) => a.id !== id);
   }
 
+  function removeFileAttachment(id: string) {
+    const target = fileAttachments.find((f) => f.id === id);
+    fileAttachments = fileAttachments.filter((f) => f.id !== id);
+    if (target) void removeStagedFile(target.path).catch(() => {});
+  }
+
   function onWindowPaste(e: ClipboardEvent) {
-    const items = e.clipboardData?.items;
-    if (!items) return;
+    const dt = e.clipboardData;
+    if (!dt) return;
+    const seen = new Set<string>();
     const files: File[] = [];
-    for (const item of Array.from(items)) {
-      if (item.kind === 'file' && item.type.startsWith('image/')) {
-        const f = item.getAsFile();
-        if (f) files.push(f);
+    const addFile = (f: File | null) => {
+      if (!f) return;
+      const key = `${f.name}:${f.size}:${f.type}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      files.push(f);
+    };
+    const list = Array.from(dt.files ?? []);
+    if (list.length) {
+      for (const f of list) addFile(f);
+    } else {
+      for (const item of Array.from(dt.items ?? [])) {
+        if (item.kind === 'file') addFile(item.getAsFile());
       }
     }
-    if (files.length) {
-      e.preventDefault();
-      void addFiles(files);
+    const types = Array.from(dt.types ?? []);
+    if (!files.length && !types.includes('Files')) return;
+    e.preventDefault();
+    if (!isTauriRuntime()) {
+      if (files.length) void addFiles(files);
+      return;
     }
+    // Screenshot/image clipboards don't need the OS file-list lookup. Everything else
+    // may come from Explorer as CF_HDROP paths that WebView2 can't materialize reliably.
+    const needsNativeLookup =
+      files.length === 0 || files.some((f) => !(f.type.startsWith('image/') && f.size > 0));
+    if (!needsNativeLookup) {
+      void addFiles(files);
+      return;
+    }
+    void (async () => {
+      let infos: ClipboardFileInfo[] = [];
+      try {
+        infos = await listClipboardFiles();
+      } catch {
+        /* clipboard unavailable — fall back to the browser File objects */
+      }
+      if (files.length) void addFiles(files, infos);
+      else if (infos.length) void addFiles([], infos);
+    })();
   }
 
   function hasFiles(e: DragEvent): boolean {
@@ -352,14 +512,36 @@
       </div>
     {/if}
 
+    {#if fileAttachments.length}
+      <div class="attach-files">
+        {#each fileAttachments as f (f.id)}
+          <div class="file-chip" transition:scale={{ start: 0.92, duration: 140 }}>
+            <span class="file-ico"><FileText size={14} /></span>
+            <span class="file-meta">
+              <span class="file-name" title={f.path}>{f.name}</span>
+              <span class="file-size">{fileSizeLabel(f.size)}</span>
+            </span>
+            <button
+              class="file-remove"
+              onclick={() => removeFileAttachment(f.id)}
+              title="Remove file"
+              aria-label="Remove file"
+              type="button"
+            >
+              <X size={11} />
+            </button>
+          </div>
+        {/each}
+      </div>
+    {/if}
+
     <div class="composer-row">
-      <button class="attach-btn" onclick={() => fileEl?.click()} title="Attach images" aria-label="Attach images" type="button">
+      <button class="attach-btn" onclick={() => fileEl?.click()} title="Attach files" aria-label="Attach files" type="button">
         <Plus size={20} />
       </button>
       <input
         bind:this={fileEl}
         type="file"
-        accept="image/png,image/jpeg,image/webp,image/gif"
         multiple
         hidden
         onchange={onFilePick}
@@ -383,9 +565,9 @@
       {:else}
         <button
           class="send-btn"
-          class:ready={!!app.composerText.trim() || attachments.length > 0}
+          class:ready={!!app.composerText.trim() || attachments.length > 0 || fileAttachments.length > 0}
           onclick={submit}
-          disabled={sending || (!app.composerText.trim() && attachments.length === 0)}
+          disabled={sending || (!app.composerText.trim() && attachments.length === 0 && fileAttachments.length === 0)}
           title="Send (Enter)"
           aria-label="Send message"
           type="button"
@@ -400,9 +582,9 @@
 {#if app.dragging}
   <div class="drop-overlay" transition:fade={{ duration: 140 }}>
     <div class="drop-card">
-      <ImageIcon size={28} />
-      <div class="drop-title">Drop images to attach</div>
-      <div class="drop-sub">They will be shared with {app.assistantName} in your next message</div>
+      <FileText size={28} />
+      <div class="drop-title">Drop files to attach</div>
+      <div class="drop-sub">Images are shared as pictures; any other file is saved and shared by path with {app.assistantName}</div>
     </div>
   </div>
 {/if}
@@ -607,6 +789,66 @@
   .attach-remove:hover {
     background: #000;
     transform: scale(1.08);
+  }
+  .attach-files {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 4px 4px 6px;
+  }
+  .file-chip {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    max-width: 260px;
+    padding: 5px 6px 5px 7px;
+    border-radius: 8px;
+    background: var(--bg-well);
+    border: 1px solid var(--border);
+  }
+  .file-ico {
+    flex: none;
+    width: 26px;
+    height: 26px;
+    display: grid;
+    place-items: center;
+    border-radius: 6px;
+    background: var(--bg-raised);
+    color: var(--text-2);
+  }
+  .file-meta {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    line-height: 1.25;
+  }
+  .file-name {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .file-size {
+    font-size: 10.5px;
+    color: var(--text-4);
+  }
+  .file-remove {
+    flex: none;
+    width: 20px;
+    height: 20px;
+    display: grid;
+    place-items: center;
+    border-radius: 5px;
+    color: var(--text-4);
+    transition:
+      background-color 0.14s var(--ease),
+      color 0.14s var(--ease);
+  }
+  .file-remove:hover {
+    background: var(--bg-raised);
+    color: var(--text-strong);
   }
 
   .composer-row {

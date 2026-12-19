@@ -10,9 +10,9 @@ TerAI wraps the [pi](https://pi.dev) coding agent in a small native Windows desk
 
 The fun bits I've tinkered with so far:
 
-- **DM-style chat UI** — multiple tabs so several chats can keep working at once, archived/deleted conversations, searchable sidebar list, `/` command palette, photos/vision attachments
-- **Thinking & tool activity** — collapsible thought blocks, tool cards with live output, and little animated glyphs (a violet constellation while thinking, a cyan rotor while running commands)
-- **8 themes** — 4 dark + 4 light, live-preview picker in Settings → Appearance, plus profile customization (your name/avatar/status and the assistant's)
+- **DM-style chat UI** — multiple tabs so several chats can keep working at once, archived/deleted conversations, searchable sidebar list, `/` command palette, photos/vision attachments and any-file uploads (picker, drag & drop, or paste)
+- **Thinking & tool activity** — soft dashed lavender thinking bubbles with italic serif prose and a quote mark (auto-open while streaming, quiet ghost row when collapsed), tool cards with live output, and little animated glyphs (a violet constellation while thinking, a cyan rotor while running commands)
+- **8 themes** — 4 dark + 4 light, live-preview picker in Settings → Appearance, plus an optional **Frosted glass** toggle (a semi-transparent Acrylic window — your desktop softly blurs through the translucent panels with drifting theme light — over any theme) and profile customization (your name/avatar/status and the assistant's)
 - **Pastel code blocks** — syntax highlighting in soft multi-hue colors, copy buttons, wide single-row tooltips
 - **Little battery tube** — a compact usage gauge in the header that fills up with context usage (neutral → amber → red)
 - **Hide messages** — slide the current conversation out to the left when you want a quiet screen

@@ -21,7 +21,8 @@
           var saved = JSON.parse(localStorage.getItem('terai.settings') || '{}');
           var t = saved && typeof saved.theme === 'string' && backgrounds[saved.theme] ? saved.theme : 'midnight';
           document.documentElement.dataset.theme = t;
-          document.documentElement.style.background = backgrounds[t];
+          if (saved && saved.glass) document.documentElement.classList.add('glass');
+          document.documentElement.style.background = saved && saved.glass ? '' : backgrounds[t];
         } catch (e) {
           document.documentElement.dataset.theme = 'midnight';
         }
@@ -33,6 +34,10 @@
         margin: 0;
         padding: 0;
         background: var(--bg-chat, #19191c);
+      }
+      html.glass,
+      html.glass body {
+        background: transparent;
       }
     </style>
   </head>

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Copy, Reply, Terminal, ChevronRight } from '@lucide/svelte';
+  import { Copy, Reply, Terminal, ChevronRight, FileText } from '@lucide/svelte';
   import Avatar from './Avatar.svelte';
   import Markdown from './Markdown.svelte';
   import ToolCard from './ToolCard.svelte';
@@ -15,11 +15,53 @@
   let displayName = $derived(isUser ? app.userName : app.assistantName);
   let avatarImage = $derived(isUser ? app.settings.userAvatarDataUrl : app.settings.avatarDataUrl);
 
+  let userView = $derived.by(() => {
+    if (item.kind !== 'user') return { text: '', files: [] as string[] };
+    const raw = item.text || '';
+    const m = /^\[Attached files — saved on disk; use your tools to read them if relevant:\n([\s\S]*?)\]\n\n/.exec(raw);
+    if (!m) return { text: raw, files: [] as string[] };
+    const files = m[1]
+      .split('\n')
+      .map((line) => {
+        const mm = /^- (.*) \(([^()]+)\)$/.exec(line.trim());
+        if (!mm) return line.replace(/^- /, '').trim();
+        const inner = mm[2];
+        const comma = inner.lastIndexOf(', ');
+        return comma > 0 ? inner.slice(0, comma) : inner;
+      })
+      .filter(Boolean);
+    return { text: raw.slice(m[0].length), files };
+  });
+
+  let contentEl: HTMLDivElement | undefined;
   let bashOpen = $state(false);
+  let thinkingOpen = $state(false);
+  let thinkingAutoOpened = $state(false);
+  let liveThinking = $derived(item.kind === 'assistant' && item.streaming && item.thinking.length > 0);
+  $effect(() => {
+    if (liveThinking && !thinkingAutoOpened) {
+      thinkingOpen = true;
+      thinkingAutoOpened = true;
+    } else if (!item.streaming && thinkingAutoOpened) {
+      thinkingAutoOpened = false;
+      thinkingOpen = false;
+    }
+  });
+
+  // Keep a long live thought pinned to its newest lines too.
+  $effect(() => {
+    if (!item.streaming || item.kind !== 'assistant') return;
+    void item.thinking.map((t) => t.text.length).join(',');
+    const bodies = contentEl?.querySelectorAll<HTMLElement>('.thinking-body');
+    bodies?.forEach((b) => {
+      b.scrollTop = b.scrollHeight;
+    });
+  });
 
   function copyBody() {
     let text = '';
-    if (item.kind === 'user' || item.kind === 'assistant') text = item.text;
+    if (item.kind === 'user') text = userView.text || item.text;
+    else if (item.kind === 'assistant') text = item.text;
     else if (item.kind === 'tool') {
       text = (item.content ?? [])
         .filter((c: any) => c && c.type === 'text' && typeof c.text === 'string')
@@ -33,7 +75,8 @@
 
   function replyBody() {
     let text = '';
-    if (item.kind === 'user' || item.kind === 'assistant') text = item.text;
+    if (item.kind === 'user') text = userView.text || item.text;
+    else if (item.kind === 'assistant') text = item.text;
     else if (item.kind === 'tool') {
       text = (item.content ?? [])
         .filter((c: any) => c && c.type === 'text' && typeof c.text === 'string')
@@ -72,7 +115,7 @@
       {/if}
     </div>
 
-    <div class="msg-content">
+    <div class="msg-content" bind:this={contentEl}>
       {#if showHeader}
         <div class="msg-head">
           <span class="msg-author">{displayName}</span>
@@ -84,8 +127,15 @@
       {/if}
 
       {#if item.kind === 'user'}
-        {#if item.text}
-          <div class="msg-text plain">{item.text}</div>
+        {#if userView.files.length}
+          <div class="user-files">
+            {#each userView.files as f, i (i)}
+              <span class="user-file"><FileText size={12} /> {f}</span>
+            {/each}
+          </div>
+        {/if}
+        {#if userView.text}
+          <div class="msg-text plain">{userView.text}</div>
         {/if}
         {#if item.images.length}
           <div class="img-grid">
@@ -99,7 +149,7 @@
       {:else if item.kind === 'assistant'}
         {#if item.thinking.length}
           {#each item.thinking as t, i (i)}
-            <details class="thinking" class:live={item.streaming}>
+            <details class="thinking" class:live={item.streaming} bind:open={thinkingOpen}>
               <summary>
                 {#if item.streaming}
                   <span class="thinking-ico"><ThinkingIcon size={14} /></span>
@@ -116,7 +166,7 @@
           <div class="assistant-text">
             <Markdown text={item.text} />{#if item.streaming}<span class="stream-caret" aria-hidden="true"></span>{/if}
           </div>
-        {:else if item.streaming}
+        {:else if item.streaming && !item.thinking.length}
           <span class="stream-caret solo" aria-hidden="true"></span>
         {/if}
         {#if item.error}
@@ -239,6 +289,28 @@
     color: var(--text-4);
     font-weight: 400;
   }
+  .user-files {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 6px;
+  }
+  .user-file {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 8px;
+    border-radius: 6px;
+    background: var(--bg-well);
+    border: 1px solid var(--border);
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-2);
+    max-width: 280px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   .msg-text {
     user-select: text;
     word-break: break-word;
@@ -295,48 +367,30 @@
     user-select: text;
   }
   .thinking {
-    margin: 2px 0 8px;
-    font-size: 13px;
-    color: var(--text-3);
-    background: var(--bg-surface);
-    border: 1px solid var(--border-soft);
-    border-radius: 8px;
+    margin: 4px 0 8px;
+    border-radius: 14px;
+    background: transparent;
+    border: 1px dashed transparent;
     overflow: hidden;
-    opacity: 0.88;
-  }
-  .thinking.live {
-    border-color: color-mix(in srgb, var(--think-accent) 40%, var(--border-soft));
-    background: color-mix(in srgb, var(--think-accent) 4%, var(--bg-surface));
-  }
-  .thinking.live summary {
-    color: var(--text-2);
-  }
-  .thinking.live summary::before {
-    display: none;
-  }
-  .thinking-ico {
-    display: inline-flex;
-    align-items: center;
-    flex: none;
-  }
-  .thinking-label {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .thinking-body {
-    opacity: 0.82;
+    transition:
+      background-color 0.2s var(--ease),
+      border-color 0.2s var(--ease),
+      opacity 0.2s var(--ease);
   }
   .thinking summary {
     cursor: pointer;
-    padding: 7px 12px;
-    font-size: 12.5px;
-    color: var(--text-3);
+    padding: 5px 9px;
+    font-size: 12px;
+    color: var(--text-4);
     user-select: none;
     list-style: none;
-    display: flex;
+    display: inline-flex;
     align-items: center;
     gap: 6px;
+    border-radius: 999px;
+    transition:
+      background-color 0.15s var(--ease),
+      color 0.15s var(--ease);
   }
   .thinking summary::-webkit-details-marker {
     display: none;
@@ -352,19 +406,87 @@
     transform: rotate(90deg);
   }
   .thinking summary:hover {
+    background: color-mix(in srgb, var(--bg-surface) 75%, transparent);
     color: var(--text-2);
   }
+  .thinking-ico {
+    display: inline-flex;
+    align-items: center;
+    flex: none;
+  }
+  .thinking-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .thinking[open] {
+    background: color-mix(in srgb, var(--think-accent) 8%, var(--bg-chat));
+    border: 1px dashed color-mix(in srgb, var(--think-accent) 42%, var(--border));
+    opacity: 0.94;
+  }
+  .thinking[open] summary {
+    display: flex;
+    width: 100%;
+    padding: 8px 12px 4px;
+    border-radius: 14px 14px 0 0;
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    color: color-mix(in srgb, var(--think-accent) 52%, var(--text-2));
+    background: transparent;
+  }
+  .thinking[open] summary:hover {
+    background: color-mix(in srgb, var(--think-accent) 6%, transparent);
+  }
+  .thinking.live[open] {
+    border-color: color-mix(in srgb, var(--think-accent) 58%, var(--border));
+    background: color-mix(in srgb, var(--think-accent) 10%, var(--bg-chat));
+  }
+  .thinking.live summary {
+    color: color-mix(in srgb, var(--think-accent) 60%, var(--text-2));
+  }
+  .thinking.live summary::before {
+    display: none;
+  }
   .thinking-body {
-    padding: 2px 12px 10px;
+    position: relative;
+    margin-top: 2px;
+    padding: 6px 16px 12px 38px;
     white-space: pre-wrap;
-    font-size: 13px;
-    line-height: 1.5;
-    color: var(--text-3);
-    max-height: 260px;
+    font-family: Georgia, Cambria, 'Times New Roman', serif;
+    font-style: italic;
+    font-size: 13.5px;
+    line-height: 1.65;
+    color: color-mix(in srgb, var(--text-3) 86%, var(--think-accent));
+    opacity: 0.9;
+    max-height: 280px;
     overflow: auto;
     user-select: text;
-    border-top: 1px solid var(--border-soft);
-    padding-top: 8px;
+  }
+  .thinking-body::before {
+    content: '“';
+    position: absolute;
+    left: 12px;
+    top: 0;
+    font-family: Georgia, 'Times New Roman', serif;
+    font-style: normal;
+    font-size: 30px;
+    line-height: 1;
+    color: color-mix(in srgb, var(--think-accent) 55%, var(--text-4));
+    opacity: 0.85;
+    pointer-events: none;
+  }
+  .thinking.live .thinking-body::before {
+    animation: thinkQuotePulse 2.2s ease-in-out infinite;
+  }
+  @keyframes thinkQuotePulse {
+    0%,
+    100% {
+      opacity: 0.45;
+    }
+    50% {
+      opacity: 0.95;
+    }
   }
   .msg-actions {
     position: absolute;

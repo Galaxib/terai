@@ -151,3 +151,32 @@ export function openPiLogin(): Promise<void> {
 export function getAppVersion(): Promise<string> {
   return invoke<string>('get_app_version');
 }
+
+export interface SavedAttachment {
+  name: string;
+  path: string;
+  size: number;
+}
+
+export interface ClipboardFileInfo {
+  path: string;
+  name: string;
+  isDir: boolean;
+  size: number;
+}
+
+export function saveAttachment(name: string, dataBase64: string): Promise<SavedAttachment> {
+  return invoke<SavedAttachment>('save_attachment', { name, dataBase64 });
+}
+
+export function saveAttachmentFromPath(path: string): Promise<SavedAttachment> {
+  return invoke<SavedAttachment>('save_attachment_from_path', { path });
+}
+
+export function listClipboardFiles(): Promise<ClipboardFileInfo[]> {
+  return invoke<ClipboardFileInfo[]>('list_clipboard_files');
+}
+
+export function removeAttachment(path: string): Promise<void> {
+  return invoke('remove_attachment', { path });
+}
