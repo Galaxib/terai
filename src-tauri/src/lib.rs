@@ -774,6 +774,108 @@ fn delete_session(path: String) -> Result<(), String> {
     Ok(())
 }
 
+fn iso_utc_now() -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let secs = now.as_secs() as i64;
+    let millis = now.subsec_millis();
+    let days = secs.div_euclid(86_400);
+    let sod = secs.rem_euclid(86_400);
+    let (hour, minute, second) = (sod / 3600, (sod % 3600) / 60, sod % 60);
+    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = (if z >= 0 { z } else { z - 146_096 }) / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let mut year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = mp + if mp < 10 { 3 } else { -9 };
+    if month <= 2 {
+        year += 1;
+    }
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z")
+}
+
+/// Rename a session that is not currently open in a tab by appending a
+/// `session_info` entry (same format pi's SessionManager.appendSessionInfo uses).
+#[tauri::command]
+fn rename_session(path: String, name: String) -> Result<(), String> {
+    let clean = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    if clean.is_empty() {
+        return Err("Session name cannot be empty".to_string());
+    }
+    if clean.chars().count() > 120 {
+        return Err("Session name is too long (max 120 characters)".to_string());
+    }
+    let sessions_dir = agent_dir().join("sessions");
+    let target = fs::canonicalize(&path).map_err(|e| format!("Session file not found: {e}"))?;
+    let root = fs::canonicalize(&sessions_dir)
+        .map_err(|_| "Sessions folder is unavailable".to_string())?;
+    if !target.starts_with(&root) {
+        return Err("Refusing to rename a file outside the pi sessions folder".to_string());
+    }
+    if let Ok(meta) = fs::symlink_metadata(&target) {
+        if meta.file_type().is_symlink() {
+            return Err("Refusing to rename a symlinked session file".to_string());
+        }
+    }
+    if target.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+        return Err("Refusing to rename a file that is not a session (.jsonl)".to_string());
+    }
+    let content = fs::read_to_string(&target).map_err(|e| format!("Could not read session: {e}"))?;
+    let mut parent_id: Option<String> = None;
+    for line in content.lines().rev() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        if let Ok(v) = serde_json::from_str::<Value>(line) {
+            parent_id = v.get("id").and_then(|x| x.as_str()).map(|s| s.to_string());
+        }
+        break;
+    }
+    let entry_id = {
+        let mut attempt = 0u64;
+        loop {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos() as u64)
+                .unwrap_or(0);
+            let mixed = nanos
+                .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                .rotate_left(17)
+                ^ attempt.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            let cand = format!("{:08x}", (mixed ^ (mixed >> 32)) as u32);
+            if !content.contains(&format!("\"{cand}\"")) {
+                break cand;
+            }
+            attempt += 1;
+        }
+    };
+    let entry = serde_json::json!({
+        "type": "session_info",
+        "id": entry_id,
+        "parentId": parent_id,
+        "timestamp": iso_utc_now(),
+        "name": clean,
+    });
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .open(&target)
+        .map_err(|e| format!("Could not open session: {e}"))?;
+    if !content.is_empty() && !content.ends_with('\n') {
+        file.write_all(b"\n")
+            .map_err(|e| format!("Could not update session: {e}"))?;
+    }
+    let mut line = serde_json::to_string(&entry).map_err(|e| e.to_string())?;
+    line.push('\n');
+    file.write_all(line.as_bytes())
+        .map_err(|e| format!("Could not update session: {e}"))?;
+    Ok(())
+}
+
 static ATTACHMENT_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn attachments_root(app: &AppHandle) -> Result<PathBuf, String> {
@@ -1203,6 +1305,7 @@ pub fn run() {
             get_pi_info,
             list_sessions,
             delete_session,
+            rename_session,
             save_attachment,
             save_attachment_from_path,
             list_clipboard_files,

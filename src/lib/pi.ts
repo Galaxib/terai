@@ -140,6 +140,10 @@ export function deleteSession(path: string): Promise<void> {
   return invoke('delete_session', { path });
 }
 
+export function renameSessionFile(path: string, name: string): Promise<void> {
+  return invoke('rename_session', { path, name });
+}
+
 export function openUrl(url: string): Promise<void> {
   return invoke('open_url', { url });
 }

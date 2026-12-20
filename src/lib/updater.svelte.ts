@@ -20,8 +20,36 @@ export type UpdateStatus =
   | 'error';
 
 const FEED_KEY = 'terai.updateFeed';
+const GITHUB_LATEST_API = 'https://api.github.com/repos/Galaxib/terai/releases/latest';
+const GITHUB_RELEASES_URL = 'https://github.com/Galaxib/terai/releases/latest';
 
 type ProgressPayload = { chunk?: number; total?: number | null };
+
+function cleanVersion(v: string): string {
+  return v.trim().replace(/^v/i, '');
+}
+
+function compareVersions(a: string, b: string): number {
+  const parse = (raw: string) => {
+    const clean = cleanVersion(raw).split('+')[0];
+    const dash = clean.indexOf('-');
+    const core = dash >= 0 ? clean.slice(0, dash) : clean;
+    const pre = dash >= 0 ? clean.slice(dash + 1) : '';
+    const nums = core.split('.').map((n) => parseInt(n, 10) || 0);
+    while (nums.length < 3) nums.push(0);
+    return { nums, pre };
+  };
+  const x = parse(a);
+  const y = parse(b);
+  for (let i = 0; i < Math.max(x.nums.length, y.nums.length); i++) {
+    const d = (x.nums[i] ?? 0) - (y.nums[i] ?? 0);
+    if (d !== 0) return d > 0 ? 1 : -1;
+  }
+  if (!x.pre && y.pre) return 1;
+  if (x.pre && !y.pre) return -1;
+  if (x.pre !== y.pre) return x.pre > y.pre ? 1 : -1;
+  return 0;
+}
 
 class UpdaterState {
   status = $state<UpdateStatus>('idle');
@@ -32,6 +60,11 @@ class UpdaterState {
   error = $state('');
   feedUrl = $state('');
   dismissedVersion = $state('');
+  githubVersion = $state('');
+  githubUrl = $state('');
+  githubError = $state('');
+  githubChecking = $state(false);
+  githubCheckedAt = $state(0);
   private wired = false;
   private initialized = false;
 
@@ -47,6 +80,15 @@ class UpdaterState {
       !!this.available &&
       this.dismissedVersion !== this.available.version
     );
+  }
+
+  /** How the installed version compares with the latest GitHub release. */
+  get versionStatus(): 'idle' | 'checking' | 'equal' | 'update' | 'ahead' | 'error' {
+    if (this.githubChecking) return 'checking';
+    if (this.githubError) return 'error';
+    if (!this.githubVersion || !this.version) return 'idle';
+    const cmp = compareVersions(this.githubVersion, this.version);
+    return cmp > 0 ? 'update' : cmp < 0 ? 'ahead' : 'equal';
   }
 
   async init() {
@@ -96,6 +138,41 @@ class UpdaterState {
   private formatError(e: unknown): string {
     const s = typeof e === 'string' ? e : e instanceof Error ? e.message : String(e);
     return s.replace(/^Error:\s*/, '');
+  }
+
+  /** Fetch the latest GitHub release and compare its tag with the app version. */
+  async checkVersion(force = false) {
+    if (this.githubChecking) return;
+    if (!force && this.githubCheckedAt && Date.now() - this.githubCheckedAt < 5 * 60 * 1000) return;
+    this.githubChecking = true;
+    this.githubError = '';
+    try {
+      const res = await fetch(GITHUB_LATEST_API, { cache: 'no-store' });
+      if (!res.ok) {
+        if (res.status === 403 || res.status === 429) {
+          throw new Error('GitHub API rate limit reached — try again later.');
+        }
+        throw new Error(`GitHub returned ${res.status}.`);
+      }
+      const data = await res.json();
+      const ver = cleanVersion(String(data?.tag_name ?? data?.name ?? ''));
+      if (!ver) throw new Error('GitHub release has no version tag.');
+      this.githubVersion = ver;
+      this.githubUrl = typeof data?.html_url === 'string' && data.html_url ? data.html_url : GITHUB_RELEASES_URL;
+      this.githubCheckedAt = Date.now();
+    } catch (e) {
+      const raw = this.formatError(e);
+      this.githubError = /failed to fetch|networkerror|load failed/i.test(raw)
+        ? 'Could not reach GitHub. Check your internet connection.'
+        : raw;
+    } finally {
+      this.githubChecking = false;
+    }
+  }
+
+  /** Manual check: refresh both the GitHub version comparison and the updater feed. */
+  async checkAll() {
+    await Promise.all([this.checkVersion(true), this.check(true)]);
   }
 
   async check(manual = true) {

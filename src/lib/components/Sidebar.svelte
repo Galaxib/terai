@@ -12,6 +12,8 @@
     archiveSession,
     unarchiveSession,
     requestDeleteSession,
+    openTextPrompt,
+    renameSessionTarget,
   } from '../session';
   import type { CtxMenuItem, SessionInfo } from '../types';
 
@@ -32,6 +34,15 @@
     const s = m.session;
     if (m.archived) {
       return [
+        {
+          id: 'rename',
+          label: 'Rename',
+          icon: 'rename',
+          onSelect: () => {
+            closeSessionMenu();
+            promptRenameSession(s);
+          },
+        },
         {
           id: 'unarchive',
           label: 'Unarchive',
@@ -55,6 +66,15 @@
       ];
     }
     return [
+      {
+        id: 'rename',
+        label: 'Rename',
+        icon: 'rename',
+        onSelect: () => {
+          closeSessionMenu();
+          promptRenameSession(s);
+        },
+      },
       {
         id: 'archive',
         label: 'Archive',
@@ -106,6 +126,20 @@
 
   function closeSessionMenu() {
     ctxMenu = null;
+  }
+
+  function promptRenameSession(s: SessionInfo) {
+    openTextPrompt({
+      title: 'Rename conversation',
+      label: 'Conversation name',
+      value: s.name?.trim() || s.first_user?.trim() || '',
+      placeholder: 'e.g. Fix login flow',
+      confirmLabel: 'Rename',
+      onSubmit: (v) => {
+        const name = v.trim();
+        if (name) void renameSessionTarget(s, name);
+      },
+    });
   }
 
   let userSubtitle = $derived(

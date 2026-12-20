@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { PanelLeft, Folder, Cpu, ChevronDown, Eye, EyeOff } from '@lucide/svelte';
+  import { PanelLeft, Folder, Cpu, Gauge, ChevronDown, Eye, EyeOff } from '@lucide/svelte';
   import Avatar from './Avatar.svelte';
   import UsageTube from './UsageTube.svelte';
   import ThinkingIcon from './icons/ThinkingIcon.svelte';
@@ -69,10 +69,15 @@
       <span class="chip-caret"><ChevronDown size={12} /></span>
     </button>
 
-    <button class="chip" onclick={() => openPicker({ type: 'model' })} title="Model: {modelName} · thinking {app.thinkingLevel}" aria-label="Model: {modelName}, effort {app.thinkingLevel}. Change model">
+    <button class="chip" onclick={() => openPicker({ type: 'model' })} title="Model: {modelName}" aria-label="Model: {modelName}. Change model">
       <Cpu size={14} />
       <span class="chip-text">{modelName}</span>
-      <span class="chip-dim">· {app.thinkingLevel}</span>
+      <span class="chip-caret"><ChevronDown size={12} /></span>
+    </button>
+
+    <button class="chip chip-effort" onclick={() => openPicker({ type: 'thinking' })} title="Thinking effort: {app.thinkingLevel}" aria-label="Thinking effort: {app.thinkingLevel}. Change effort">
+      <Gauge size={14} />
+      <span class="chip-level">{app.thinkingLevel}</span>
       <span class="chip-caret"><ChevronDown size={12} /></span>
     </button>
 
@@ -217,8 +222,11 @@
   .chip:hover .chip-text {
     color: var(--text);
   }
-  .chip-dim {
-    color: var(--text-4);
+  .chip-level {
+    color: var(--text-2);
+  }
+  .chip:hover .chip-level {
+    color: var(--text);
   }
   .chip-caret {
     display: inline-flex;

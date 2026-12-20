@@ -1191,10 +1191,30 @@ export async function setThinking(level: string) {
   }
 }
 
-export async function renameSession(name: string) {
+export async function renameSession(name: string, tab: string = curTabId()) {
   try {
-    await pi.rpc({ type: 'set_session_name', name });
-    app.sessionName = name;
+    await pi.rpc({ type: 'set_session_name', name }, tab);
+    withTab(tab, () => {
+      app.sessionName = name;
+    });
+    await refreshSessions();
+    app.toast('Conversation renamed');
+  } catch (e) {
+    app.addNote({ text: `Could not rename conversation: ${errMessage(e)}`, tone: 'error' });
+  }
+}
+
+/** Rename a conversation from the sidebar menu: RPC if a tab has it open, else edit the file. */
+export async function renameSessionTarget(target: SessionInfo, name: string) {
+  const clean = name.trim();
+  if (!clean) return;
+  const tab = findTabForSession(target.path);
+  if (tab) {
+    await renameSession(clean, tab);
+    return;
+  }
+  try {
+    await pi.renameSessionFile(target.path, clean);
     await refreshSessions();
     app.toast('Conversation renamed');
   } catch (e) {

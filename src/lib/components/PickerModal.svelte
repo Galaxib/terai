@@ -25,7 +25,7 @@
     type === 'model'
       ? 'Switch model'
       : type === 'thinking'
-        ? 'Thinking level'
+        ? 'Thinking effort'
         : type === 'resume'
           ? 'Switch conversation'
           : 'Fork from a message',

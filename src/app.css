@@ -505,6 +505,29 @@ html.glass .user-file,
 html.glass .file-chip {
   backdrop-filter: blur(12px) saturate(1.25);
 }
+
+/* The composer is the focal glass surface: brighter edge, lifted fill and depth. */
+html.glass .composer-card {
+  background-color: color-mix(in srgb, var(--bg-surface) 70%, var(--glass-base) 30%);
+  background-image: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--text-strong) 11%, transparent),
+    transparent 44%
+  );
+  border-color: color-mix(in srgb, var(--text-strong) 20%, var(--border-strong));
+  backdrop-filter: blur(30px) saturate(1.75);
+  box-shadow:
+    0 14px 38px var(--shadow),
+    0 1px 0 rgba(255, 255, 255, 0.18) inset,
+    0 0 0 1px color-mix(in srgb, var(--text-strong) 8%, transparent);
+}
+html.glass .composer-card:focus-within {
+  border-color: color-mix(in srgb, var(--text-strong) 42%, var(--border-focus));
+  box-shadow:
+    0 16px 44px var(--shadow),
+    0 1px 0 rgba(255, 255, 255, 0.26) inset,
+    0 0 0 3px color-mix(in srgb, var(--text-strong) 12%, transparent);
+}
 @keyframes glassDrift {
   from {
     transform: translate3d(-3%, -2%, 0) scale(1);

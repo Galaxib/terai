@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import { X, FolderOpen, Upload, RotateCcw, Check, Heart } from '@lucide/svelte';
   import Modal from './Modal.svelte';
   import Avatar from './Avatar.svelte';
@@ -9,8 +10,22 @@
   import { fileToProfileSource } from '../images';
   import { themesByMode, themeById, type ThemeMode } from '../themeMeta';
   import { updater } from '../updater.svelte';
+  import { openUrl } from '../pi';
 
   const THEME_MODES: ThemeMode[] = ['dark', 'light'];
+
+  onMount(() => {
+    void updater.checkVersion();
+  });
+
+  async function openRelease() {
+    if (!updater.githubUrl) return;
+    try {
+      await openUrl(updater.githubUrl);
+    } catch {
+      app.toast('Could not open the release page');
+    }
+  }
 
   type PhotoTarget = 'user' | 'assistant';
 
@@ -272,23 +287,36 @@
       </div>
 
       <div class="set-section">
-        <div class="sec-label">Updates</div>
+        <div class="sec-label">Version &amp; updates</div>
         <div class="update-row">
           <div class="update-info">
             <div class="update-line">
               <span class="update-ver">TerAI {updater.version || '…'}</span>
-              {#if updater.status === 'checking'}
-                <span class="update-status">Checking…</span>
-              {:else if updater.status === 'available' && updater.available}
-                <span class="update-status ok">v{updater.available.version} available</span>
-              {:else if updater.status === 'uptodate'}
+              {#if updater.versionStatus === 'checking'}
+                <span class="update-status">Checking GitHub…</span>
+              {:else if updater.versionStatus === 'update'}
+                <span class="update-status ok">v{updater.githubVersion} available</span>
+              {:else if updater.versionStatus === 'equal'}
                 <span class="update-status">Up to date</span>
+              {:else if updater.versionStatus === 'ahead'}
+                <span class="update-status">Newer than GitHub</span>
               {:else if updater.status === 'downloading'}
                 <span class="update-status">Downloading… {updater.percent != null ? updater.percent + '%' : ''}</span>
               {:else if updater.status === 'installing'}
                 <span class="update-status">Installing…</span>
               {/if}
             </div>
+            {#if updater.githubVersion && updater.versionStatus !== 'idle'}
+              <div class="update-compare">
+                <span>GitHub latest: <strong>v{updater.githubVersion}</strong></span>
+                {#if updater.githubUrl}
+                  <button type="button" class="link-btn" onclick={openRelease}>View release</button>
+                {/if}
+              </div>
+            {/if}
+            {#if updater.versionStatus === 'error'}
+              <div class="update-error">{updater.githubError}</div>
+            {/if}
             {#if updater.status === 'available' && updater.available}
               <div class="update-notes">{updater.available.body || 'A new version is ready to install.'}</div>
             {:else if updater.status === 'error'}
@@ -301,7 +329,7 @@
             {:else if updater.status === 'downloading' || updater.status === 'installing'}
               <button type="button" class="btn" disabled>Installing…</button>
             {:else}
-              <button type="button" class="btn ghost" onclick={() => void updater.check(true)} disabled={updater.status === 'checking'}>Check for updates</button>
+              <button type="button" class="btn ghost" onclick={() => void updater.checkAll()} disabled={updater.versionStatus === 'checking' || updater.status === 'checking'}>{updater.versionStatus === 'checking' ? 'Checking…' : 'Check version'}</button>
             {/if}
           </div>
         </div>
@@ -545,6 +573,28 @@
   .update-status.ok {
     color: var(--accent);
     font-weight: 600;
+  }
+  .update-compare {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 4px;
+    font-size: 12px;
+    color: var(--text-3);
+  }
+  .update-compare strong {
+    color: var(--text-2);
+    font-weight: 600;
+  }
+  .link-btn {
+    font-size: 12px;
+    color: var(--text-3);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    padding: 0;
+  }
+  .link-btn:hover {
+    color: var(--text);
   }
   .update-notes {
     margin-top: 4px;

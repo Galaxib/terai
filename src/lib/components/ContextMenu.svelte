@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, onDestroy, tick } from 'svelte';
-  import { Scissors, Copy, ClipboardPaste } from '@lucide/svelte';
+  import { Scissors, Copy, ClipboardPaste, Pencil } from '@lucide/svelte';
   import TrashIcon from './icons/TrashIcon.svelte';
   import ArchiveIcon from './icons/ArchiveIcon.svelte';
   import type { CtxMenuItem } from '../types';
@@ -135,6 +135,8 @@
           <ArchiveIcon size={15} />
         {:else if item.icon === 'unarchive'}
           <ArchiveIcon size={15} up />
+        {:else if item.icon === 'rename'}
+          <Pencil size={14} />
         {:else if item.icon === 'cut'}
           <Scissors size={14} />
         {:else if item.icon === 'copy'}

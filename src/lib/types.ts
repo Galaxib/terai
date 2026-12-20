@@ -227,7 +227,7 @@ export interface TextPromptRequest {
   onCancel?: () => void;
 }
 
-export type CtxIcon = 'trash' | 'archive' | 'unarchive' | 'cut' | 'copy' | 'paste' | 'select-all';
+export type CtxIcon = 'trash' | 'archive' | 'unarchive' | 'rename' | 'cut' | 'copy' | 'paste' | 'select-all';
 
 export interface CtxMenuItem {
   id: string;
