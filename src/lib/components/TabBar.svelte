@@ -1,8 +1,8 @@
 <script lang="ts">
-  import { Plus, X } from '@lucide/svelte';
+  import { X } from '@lucide/svelte';
   import ProcessingIcon from './icons/ProcessingIcon.svelte';
   import { app } from '../state.svelte';
-  import { switchTab, closeTab, newSession } from '../session';
+  import { switchTab, closeTab } from '../session';
 </script>
 
 <div class="tabbar" role="tablist" aria-label="Open chats">
@@ -45,9 +45,6 @@
       </div>
     {/each}
   </div>
-  <button class="tab-new" type="button" title="New chat tab" aria-label="New chat tab" onclick={() => newSession()}>
-    <Plus size={15} />
-  </button>
 </div>
 
 <style>
@@ -164,23 +161,5 @@
   .tab-close:hover {
     background: var(--bg-active);
     color: var(--text-strong);
-  }
-  .tab-new {
-    flex: none;
-    width: 28px;
-    height: 28px;
-    margin: 1px 0 2px 3px;
-    display: grid;
-    place-items: center;
-    border-radius: 6px;
-    color: var(--text-3);
-    background: transparent;
-    transition:
-      background-color 0.14s var(--ease),
-      color 0.14s var(--ease);
-  }
-  .tab-new:hover {
-    background: var(--bg-surface);
-    color: var(--text);
   }
 </style>

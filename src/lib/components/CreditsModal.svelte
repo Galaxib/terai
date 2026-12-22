@@ -38,6 +38,13 @@
           note: 'JavaScript runtime bundled for pi — nodejs.org',
           url: 'https://nodejs.org',
         },
+        {
+          name: 'pi-claude-rewind',
+          by: 'Wcowin',
+          license: 'MIT',
+          note: 'Workspace snapshots for /rewind, bundled and auto-loaded by TerAI',
+          url: 'https://github.com/Wcowin/pi-claude-rewind',
+        },
       ],
     },
     {

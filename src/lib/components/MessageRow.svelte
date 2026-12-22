@@ -35,6 +35,7 @@
 
   let contentEl: HTMLDivElement | undefined;
   let bashOpen = $state(false);
+  let noteOpen = $state(false);
   let thinkingOpen = $state(false);
   let thinkingAutoOpened = $state(false);
   let liveThinking = $derived(item.kind === 'assistant' && item.streaming && item.thinking.length > 0);
@@ -92,14 +93,35 @@
 
 {#if item.kind === 'sysnote'}
   {#if item.detail}
-    <div class="sys-card fresh" class:error={item.tone === 'error'}>
-      <div class="embed sys-embed">
-        <div class="embed-head static">
-          <span class="embed-title">{item.title || item.text}</span>
+    {#if item.collapsible}
+      <div class="sys-card fresh" class:error={item.tone === 'error'}>
+        <div class="embed sys-embed">
+          <button
+            class="embed-head sys-toggle"
+            type="button"
+            onclick={() => (noteOpen = !noteOpen)}
+            aria-expanded={noteOpen}
+          >
+            <span class="chev" class:open={noteOpen}><ChevronRight size={14} /></span>
+            <span class="embed-title">{item.title || item.text}</span>
+            {#if item.meta}<span class="sys-meta">{item.meta}</span>{/if}
+            <span class="sys-toggle-hint">{noteOpen ? 'Hide summary' : 'Show summary'}</span>
+          </button>
+          {#if noteOpen}
+            <div class="sys-md"><Markdown text={item.detail} /></div>
+          {/if}
         </div>
-        <pre class="sys-pre">{item.detail}</pre>
       </div>
-    </div>
+    {:else}
+      <div class="sys-card fresh" class:error={item.tone === 'error'}>
+        <div class="embed sys-embed">
+          <div class="embed-head static">
+            <span class="embed-title">{item.title || item.text}</span>
+          </div>
+          <pre class="sys-pre">{item.detail}</pre>
+        </div>
+      </div>
+    {/if}
   {:else}
     <div class="sys-line fresh" class:error={item.tone === 'error'}>
       <span>{item.text}</span>
@@ -595,6 +617,56 @@
     min-height: 38px;
     padding: 8px 12px;
     font-size: 13px;
+  }
+  .sys-card .sys-toggle {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px 8px;
+    min-height: 38px;
+    padding: 8px 12px;
+    background: none;
+    border: none;
+    color: inherit;
+    font: inherit;
+    font-size: 13px;
+    text-align: left;
+    cursor: pointer;
+  }
+  .sys-card .sys-toggle .chev {
+    display: inline-flex;
+    flex: none;
+    color: var(--text-4);
+    transition: transform 0.2s var(--ease);
+  }
+  .sys-card .sys-toggle .chev.open {
+    transform: rotate(90deg);
+  }
+  .sys-card .sys-toggle:hover .embed-title,
+  .sys-card .sys-toggle:hover .sys-toggle-hint {
+    color: var(--text-strong);
+  }
+  .sys-card .sys-meta {
+    font-size: 12px;
+    color: var(--text-3);
+    font-variant-numeric: tabular-nums;
+  }
+  .sys-card .sys-toggle-hint {
+    margin-left: auto;
+    font-size: 11.5px;
+    color: var(--text-4);
+    white-space: nowrap;
+  }
+  .sys-card .sys-md {
+    padding: 2px 14px 12px;
+    border-top: 1px solid var(--border);
+    max-height: 420px;
+    overflow: auto;
+  }
+  .sys-card .sys-md .md {
+    font-size: 13px;
+    padding-top: 8px;
   }
   .sys-card .embed-title {
     font-weight: 650;

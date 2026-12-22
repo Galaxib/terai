@@ -102,7 +102,8 @@ a:focus-visible {
 
 .md {
   user-select: text;
-  word-break: break-word;
+  overflow-wrap: break-word;
+  word-break: normal;
   font-size: 15px;
   line-height: 1.5;
   color: var(--text);
@@ -175,22 +176,48 @@ a:focus-visible {
   border-radius: 4px;
   padding: 1px 5px;
 }
+.md .md-table-wrap {
+  margin: 10px 0 14px;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-well);
+}
 .md table {
   border-collapse: collapse;
-  margin: 8px 0 12px;
-  display: block;
-  overflow-x: auto;
-  max-width: 100%;
+  width: auto;
+  max-width: none;
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.45;
 }
 .md th,
 .md td {
-  border: 1px solid var(--border);
-  padding: 5px 10px;
+  padding: 8px 12px;
   text-align: left;
+  vertical-align: top;
+  border-bottom: 1px solid var(--border-soft);
+  border-right: 1px solid var(--border-soft);
+  word-break: normal;
+  overflow-wrap: break-word;
 }
 .md th {
   background: var(--bg-surface);
-  font-weight: 600;
+  color: var(--text-strong);
+  font-weight: 650;
+  white-space: nowrap;
+  border-bottom-color: var(--border);
+}
+.md tr > :last-child {
+  border-right: none;
+}
+.md tbody tr:last-child > * {
+  border-bottom: none;
+}
+.md tbody tr:nth-child(even) td {
+  background: color-mix(in srgb, var(--bg-surface) 38%, transparent);
 }
 .md img {
   max-width: 100%;

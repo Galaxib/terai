@@ -24,6 +24,10 @@ let initialized = false;
 let sessionsSeq = 0;
 let tabSeq = 0;
 let ctxTabId = '';
+/** User-paced dialogs (rewind restore prompt) may stay open far longer than RPC commands. */
+const REWIND_RPC_TIMEOUT_MS = 24 * 60 * 60 * 1000;
+/** Compaction summarizes the whole context (often 200k+ tokens) on the provider, which can take minutes. */
+const COMPACT_RPC_TIMEOUT_MS = 15 * 60 * 1000;
 /** Draft tool-call arguments per content block (stored per tab on AppState, swapped with the snapshot). */
 
 // TypeScript helper: the AppState fields used by the tab snapshot include the counters
@@ -621,6 +625,7 @@ async function refreshAfterSettle(tab: string = curTabId()) {
 }
 
 export async function reloadSessionFor(tab: string): Promise<void> {
+  if (!snapshots.has(tab)) return;
   withTab(tab, () => {
     app.sessionEpoch++;
     app.statsSeq++;
@@ -934,14 +939,18 @@ function handlePiEvent(ev: any) {
 
     case 'compaction_end': {
       app.isCompacting = false;
-      if (ev.result) {
-        app.addNote({
-          text: 'Context compacted',
-          title: 'Context compacted',
-          detail: `~${fmtNum(ev.result.tokensBefore)} → ~${fmtNum(ev.result.estimatedTokensAfter)} tokens`,
-        });
-      } else if (ev.errorMessage) {
-        app.addNote({ text: `Compaction failed: ${ev.errorMessage}`, tone: 'error' });
+      // Manual /compact gets its result card from compactContext after the RPC
+      // resolves and the compacted messages have been reloaded.
+      if (ev.reason !== 'manual') {
+        if (ev.result) {
+          app.addNote({
+            text: 'Context compacted',
+            title: 'Context compacted',
+            detail: `~${fmtNum(ev.result.tokensBefore)} → ~${fmtNum(ev.result.estimatedTokensAfter)} tokens`,
+          });
+        } else if (ev.errorMessage) {
+          app.addNote({ text: `Auto-compaction failed: ${cleanCompactError(String(ev.errorMessage))}`, tone: 'error' });
+        }
       }
       void refreshAfterSettle(tab);
       break;
@@ -1048,6 +1057,10 @@ export async function runBuiltin(name: string, rest: string): Promise<void> {
   const cmd = name.toLowerCase();
   const tab = curTabId();
 
+  if (app.isCompacting && cmd !== 'stop' && cmd !== 'compact') {
+    app.addNote({ text: 'Compaction is still in progress — wait for it to finish, or run /stop first.' });
+    return;
+  }
   if (app.isStreaming && cmd !== 'stop') {
     app.addNote({ text: 'A reply is still in progress — wait for it to finish, or run /stop first.' });
     return;
@@ -1084,13 +1097,21 @@ export async function runBuiltin(name: string, rest: string): Promise<void> {
           });
         break;
       case 'compact':
-        await compactContext(rest);
+        // Run in the background so the composer clears immediately and the
+        // typing indicator / result card show progress while the model works.
+        void compactContext(rest);
         break;
       case 'session':
         await showSessionCard();
         break;
       case 'fork':
         await openForkPicker();
+        break;
+      case 'rewind':
+        await openRewindPicker();
+        break;
+      case 'redo-rewind':
+        await redoLastRewind();
         break;
       case 'clone':
         await cloneSession();
@@ -1222,12 +1243,113 @@ export async function renameSessionTarget(target: SessionInfo, name: string) {
   }
 }
 
-export async function compactContext(instructions: string) {
+interface CompactResult {
+  summary?: string;
+  firstKeptEntryId?: string;
+  tokensBefore?: number;
+  estimatedTokensAfter?: number;
+}
+
+function cleanCompactError(raw: string): string {
+  return raw.replace(/^Compaction failed:\s*/i, '').trim();
+}
+
+function compactFailure(raw: string): { text: string; tone?: 'error' } {
+  const m = cleanCompactError(raw);
+  if (/^nothing to compact/i.test(m)) {
+    return { text: 'Nothing to compact yet — this conversation is still small enough to fit in context.' };
+  }
+  if (/^already compacted/i.test(m)) {
+    return { text: 'This conversation is already compacted — send a few more messages before compacting again.' };
+  }
+  if (/cancelled|canceled|aborted/i.test(m)) {
+    return { text: 'Compaction cancelled.' };
+  }
+  return { text: `Could not compact: ${m || 'unknown error'}`, tone: 'error' };
+}
+
+async function refreshAfterCompaction(tab: string, epoch: number, res: CompactResult | null): Promise<boolean> {
   try {
-    await pi.rpc({ type: 'compact', ...(instructions ? { customInstructions: instructions } : {}) });
-    await refreshAfterSettle();
+    const [state, stats, msgs] = await Promise.all([
+      pi.rpc<PiStateResponse>({ type: 'get_state' }, tab),
+      pi.rpc<SessionStats>({ type: 'get_session_stats' }, tab),
+      pi.rpc<{ messages: PiMessage[] }>({ type: 'get_messages' }, tab),
+    ]);
+    let stale = false;
+    withTab(tab, () => {
+      if (epoch !== app.sessionEpoch) {
+        stale = true;
+        return;
+      }
+      const list = (msgs?.messages ?? []).filter((m) => m.role !== 'system') as any[];
+      if (res && typeof res.estimatedTokensAfter === 'number') {
+        for (let i = list.length - 1; i >= 0; i--) {
+          if (list[i]?.role === 'compactionSummary') {
+            list[i] = { ...list[i], estimatedTokensAfter: res.estimatedTokensAfter };
+            break;
+          }
+        }
+      }
+      app.messages = list;
+      app.draft = null;
+      app.toolExec = {};
+      app.retryNote = null;
+      app.isCompacting = false;
+      if (state) applyState(state);
+      app.stats = stats ?? null;
+      app.pinBottom();
+    });
+    if (!stale) await refreshSessions();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function compactContext(instructions: string) {
+  const tab = curTabId();
+  if (withTab(tab, () => app.isCompacting)) {
+    app.toast('Compaction is already running');
+    return;
+  }
+  const epoch = withTab(tab, () => app.sessionEpoch);
+  withTab(tab, () => {
+    app.isCompacting = true;
+  });
+  try {
+    const res = await pi.rpc<CompactResult>(
+      { type: 'compact', ...(instructions ? { customInstructions: instructions } : {}) },
+      tab,
+      COMPACT_RPC_TIMEOUT_MS,
+    );
+    const reloaded = await refreshAfterCompaction(tab, epoch, res);
+    if (withTab(tab, () => app.sessionEpoch) !== epoch) return;
+    if (!reloaded) {
+      withTab(tab, () => {
+        app.addNote({
+          text: 'Context compacted',
+          title: 'Context compacted',
+          detail:
+            typeof res?.tokensBefore === 'number' && typeof res?.estimatedTokensAfter === 'number'
+              ? `~${fmtNum(res.tokensBefore)} → ~${fmtNum(res.estimatedTokensAfter)} tokens`
+              : undefined,
+        });
+      });
+    }
+    if (typeof res?.tokensBefore === 'number' && typeof res?.estimatedTokensAfter === 'number') {
+      const saved = res.tokensBefore > 0 ? Math.round((1 - res.estimatedTokensAfter / res.tokensBefore) * 100) : 0;
+      const msg = `Context compacted · ~${fmtNum(res.tokensBefore)} → ~${fmtNum(res.estimatedTokensAfter)} tokens${saved > 0 ? ` (${saved}% smaller)` : ''}`;
+      withTab(tab, () => app.toast(msg));
+    } else {
+      withTab(tab, () => app.toast('Context compacted'));
+    }
   } catch (e) {
-    app.addNote({ text: `Compaction failed: ${errMessage(e)}`, tone: 'error' });
+    const note = compactFailure(errMessage(e));
+    withTab(tab, () => app.addNote(note));
+  } finally {
+    withTab(tab, () => {
+      app.isCompacting = false;
+    });
   }
 }
 
@@ -1242,6 +1364,146 @@ export async function openForkPicker() {
     openPicker({ type: 'fork', forkMessages: list });
   } catch (e) {
     app.addNote({ text: `Could not load messages for forking: ${errMessage(e)}`, tone: 'error' });
+  }
+}
+
+function hasRewindBridge(): boolean {
+  return (app.commands ?? []).some((c) => c?.name === 'terai-rewind-to');
+}
+
+function userTextFromTreeEntry(entry: any): string {
+  if (entry?.type !== 'message' || entry?.message?.role !== 'user') return '';
+  const content = entry.message.content;
+  if (typeof content === 'string') return content.trim();
+  if (!Array.isArray(content)) return '';
+  return content
+    .filter((p: any) => p && p.type === 'text' && typeof p.text === 'string')
+    .map((p: any) => p.text)
+    .join('\n')
+    .trim();
+}
+
+/** User prompts on the active branch, oldest to newest. */
+async function getRewindMessages(tab: string): Promise<{ entryId: string; text: string }[]> {
+  try {
+    const res = await pi.rpc<{ tree?: any[]; leafId?: string | null }>({ type: 'get_tree' }, tab);
+    if (res?.tree?.length && res.leafId) {
+      const byId = new Map<string, any>();
+      const walk = (nodes: any[]) => {
+        for (const node of nodes ?? []) {
+          const entry = node?.entry;
+          if (entry?.id) byId.set(entry.id, entry);
+          if (Array.isArray(node?.children)) walk(node.children);
+        }
+      };
+      walk(res.tree);
+      const chain: any[] = [];
+      const seen = new Set<string>();
+      let cur: string | null | undefined = res.leafId;
+      while (cur && byId.has(cur) && !seen.has(cur)) {
+        seen.add(cur);
+        const entry = byId.get(cur);
+        chain.push(entry);
+        cur = entry.parentId ?? null;
+      }
+      chain.reverse();
+      const list = chain
+        .filter((e) => e?.type === 'message' && e?.message?.role === 'user')
+        .map((e) => ({ entryId: String(e.id), text: userTextFromTreeEntry(e) }))
+        .filter((m) => m.entryId && m.text.length > 0);
+      if (list.length) return list;
+    }
+  } catch {
+    /* fall back to fork messages */
+  }
+  const res = await pi.rpc<{ messages: { entryId: string; text: string }[] }>({ type: 'get_fork_messages' }, tab);
+  return (res?.messages ?? [])
+    .filter((m) => m?.entryId && typeof m.text === 'string' && m.text.trim().length > 0)
+    .map((m) => ({ entryId: m.entryId, text: m.text }));
+}
+
+function noteForTab(tab: string, text: string, tone: 'normal' | 'error' = 'normal') {
+  if (!snapshots.has(tab)) return;
+  withTab(tab, () => app.addNote({ text, tone }));
+}
+
+export async function openRewindPicker() {
+  if (!hasRewindBridge()) {
+    app.addNote({ text: 'Rewind is unavailable — the bundled rewind extension did not load.', tone: 'error' });
+    return;
+  }
+  if (app.isCompacting) {
+    app.addNote({ text: 'Wait for compaction to finish before rewinding.' });
+    return;
+  }
+  const tab = curTabId();
+  try {
+    const list = await getRewindMessages(tab);
+    if (curTabId() !== tab) return;
+    if (!list.length) {
+      app.addNote({ text: 'There are no messages to rewind to yet.' });
+      return;
+    }
+    openPicker({ type: 'rewind', rewindMessages: list });
+  } catch (e) {
+    noteForTab(tab, `Could not load messages for rewinding: ${errMessage(e)}`, 'error');
+  }
+}
+
+export async function rewindToEntry(entryId: string) {
+  closePicker();
+  if (!hasRewindBridge()) {
+    app.addNote({ text: 'Rewind is unavailable — the bundled rewind extension did not load.', tone: 'error' });
+    return;
+  }
+  if (app.isCompacting) {
+    app.addNote({ text: 'Wait for compaction to finish before rewinding.' });
+    return;
+  }
+  const tab = curTabId();
+  try {
+    const res = await pi.rpc<{ disposition?: string }>(
+      { type: 'prompt', message: `/terai-rewind-to ${entryId}` },
+      tab,
+      REWIND_RPC_TIMEOUT_MS,
+    );
+    if (res?.disposition === 'handled') {
+      await reloadSessionFor(tab);
+      void refreshSessions();
+      if (curTabId() === tab) app.focusComposer();
+    } else {
+      noteForTab(tab, 'Rewind command was not handled by pi.', 'error');
+    }
+  } catch (e) {
+    noteForTab(tab, `Could not rewind: ${errMessage(e)}`, 'error');
+  }
+}
+
+export async function redoLastRewind() {
+  if (!(app.commands ?? []).some((c) => c?.name === 'redo-rewind')) {
+    app.addNote({ text: 'Rewind is unavailable — the bundled rewind extension did not load.', tone: 'error' });
+    return;
+  }
+  if (app.isCompacting) {
+    app.addNote({ text: 'Wait for compaction to finish before undoing a rewind.' });
+    return;
+  }
+  const tab = curTabId();
+  try {
+    const res = await pi.rpc<{ disposition?: string }>(
+      { type: 'prompt', message: '/redo-rewind' },
+      tab,
+      REWIND_RPC_TIMEOUT_MS,
+    );
+    if (res?.disposition === 'handled') {
+      await reloadSessionFor(tab);
+      void refreshSessions();
+      if (curTabId() === tab) app.focusComposer();
+    } else {
+      noteForTab(tab, 'Undo rewind command was not handled by pi.', 'error');
+    }
+  } catch (e) {
+    noteForTab(tab, `Could not undo rewind: ${errMessage(e)}`, 'error');
   }
 }
 

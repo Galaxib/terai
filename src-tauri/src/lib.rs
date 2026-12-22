@@ -195,8 +195,12 @@ fn finalize_pi_command(
     install: Option<&PathBuf>,
     cwd: &str,
     session_path: Option<&str>,
+    extension: Option<&Path>,
 ) -> Command {
     cmd.arg("--mode").arg("rpc");
+    if let Some(ext) = extension {
+        cmd.arg("-e").arg(ext);
+    }
     if let Some(sp) = session_path {
         if !sp.trim().is_empty() {
             cmd.arg("--session").arg(sp);
@@ -226,26 +230,114 @@ fn finalize_pi_command(
 
 /// Primary invocation (managed install + bundled node) plus a `pi` on PATH
 /// fallback command in case the primary cannot be spawned on the target PC.
+const BUNDLED_EXTENSION_FILES: [(&str, &str); 3] = [
+    (
+        "index.ts",
+        include_str!("../bundled-extensions/claude-rewind/index.ts"),
+    ),
+    (
+        "upstream.ts",
+        include_str!("../bundled-extensions/claude-rewind/upstream.ts"),
+    ),
+    (
+        "LICENSE",
+        include_str!("../bundled-extensions/claude-rewind/LICENSE"),
+    ),
+];
+
+/// Materialize the bundled pi extension(s) into the app data folder and return
+/// the entry point to pass to pi via `-e`.
+fn ensure_bundled_extension(app: &AppHandle) -> Option<PathBuf> {
+    let base = app
+        .path()
+        .app_data_dir()
+        .ok()?
+        .join("extensions")
+        .join("claude-rewind");
+    if let Ok(meta) = fs::symlink_metadata(&base) {
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return None;
+        }
+    }
+    if fs::create_dir_all(&base).is_err() {
+        return None;
+    }
+    if fs::symlink_metadata(&base)
+        .map(|m| m.file_type().is_symlink() || !m.is_dir())
+        .unwrap_or(true)
+    {
+        return None;
+    }
+    for (name, content) in BUNDLED_EXTENSION_FILES {
+        let dest = base.join(name);
+        if let Ok(meta) = fs::symlink_metadata(&dest) {
+            if meta.file_type().is_symlink() || meta.is_dir() {
+                return None;
+            }
+        }
+        let current = fs::read_to_string(&dest).ok();
+        if current.as_deref() != Some(content) {
+            let tmp = base.join(format!(".{name}.tmp-{}", std::process::id()));
+            if fs::write(&tmp, content).is_err() {
+                let _ = fs::remove_file(&tmp);
+                return None;
+            }
+            if fs::rename(&tmp, &dest).is_err() {
+                let _ = fs::remove_file(&dest);
+                if fs::rename(&tmp, &dest).is_err() {
+                    let _ = fs::remove_file(&tmp);
+                    return None;
+                }
+            }
+        }
+    }
+    let entry = base.join("index.ts");
+    entry.is_file().then_some(entry)
+}
+
+/// Reject characters cmd.exe would interpret when the fallback `cmd /C pi` path
+/// is used; the managed direct-spawn path does not need this restriction.
+fn cmd_fallback_arg_safe(arg: &str) -> bool {
+    !arg
+        .chars()
+        .any(|c| matches!(c, '"' | '&' | '|' | '<' | '>' | '^' | '(' | ')' | '%' | '!' | '\r' | '\n' | '\0'))
+}
+
 fn build_pi_commands(
     cwd: &str,
     session_path: Option<&str>,
-) -> (Command, Option<Command>) {
+    extension: Option<&Path>,
+) -> Result<(Command, Option<Command>), String> {
     let install = install_root();
+    let fallback_safe = extension
+        .and_then(|p| p.to_str())
+        .map(cmd_fallback_arg_safe)
+        .unwrap_or_else(|| extension.is_none())
+        && session_path.map(cmd_fallback_arg_safe).unwrap_or(true);
     let make_path_fallback = || {
         let mut c = Command::new("cmd");
         c.args(["/C", "pi"]);
-        finalize_pi_command(c, None, cwd, session_path)
+        finalize_pi_command(c, None, cwd, session_path, extension)
     };
     match cli_path() {
         Some(cli) => {
             let mut c = Command::new(node_path());
             c.arg(cli);
-            (
-                finalize_pi_command(c, Some(&install), cwd, session_path),
-                Some(make_path_fallback()),
-            )
+            Ok((
+                finalize_pi_command(c, Some(&install), cwd, session_path, extension),
+                fallback_safe.then(make_path_fallback),
+            ))
         }
-        None => (make_path_fallback(), None),
+        None => {
+            if !fallback_safe {
+                return Err(
+                    "Cannot safely launch pi through cmd.exe because a path contains shell metacharacters. \
+                     Install pi with the managed installer or use a simpler path."
+                        .to_string(),
+                );
+            }
+            Ok((make_path_fallback(), None))
+        }
     }
 }
 
@@ -381,7 +473,8 @@ fn start_pi(
         take_and_kill(old);
     }
 
-    let (mut cmd, fallback) = build_pi_commands(&cwd, session_path.as_deref());
+    let extension = ensure_bundled_extension(&app);
+    let (mut cmd, fallback) = build_pi_commands(&cwd, session_path.as_deref(), extension.as_deref())?;
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(primary_err) => match fallback {
@@ -901,12 +994,21 @@ fn sanitize_attachment_name(name: &str) -> String {
             }
         })
         .collect();
-    let trimmed = cleaned.trim_matches(|c: char| c == '.' || c == ' ').to_string();
+    let mut trimmed = cleaned.trim_matches(|c: char| c == '.' || c == ' ').to_string();
     if trimmed.is_empty() {
-        "file".to_string()
-    } else {
-        trimmed.chars().take(140).collect()
+        return "file".to_string();
     }
+    // Avoid Windows reserved device names (CON, NUL, COM1, ...).
+    let stem = trimmed.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.as_bytes()[3].is_ascii_digit()
+            && stem.as_bytes()[3] != b'0');
+    if reserved {
+        trimmed.insert(0, '_');
+    }
+    trimmed.chars().take(140).collect()
 }
 
 const MAX_ATTACHMENT_BYTES: u64 = 80 * 1024 * 1024;
@@ -945,6 +1047,9 @@ fn new_attachment_dest(app: &AppHandle, name: &str) -> Result<(PathBuf, String),
 #[tauri::command]
 fn save_attachment(app: AppHandle, name: String, data_base64: String) -> Result<SavedAttachment, String> {
     use base64::Engine as _;
+    if data_base64.len() as u64 > MAX_ATTACHMENT_BYTES.saturating_mul(4) / 3 + 1024 {
+        return Err("File is too large (max 80 MB)".to_string());
+    }
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(data_base64.as_bytes())
         .map_err(|e| format!("Invalid file data: {e}"))?;
@@ -1069,6 +1174,12 @@ fn save_attachment_from_path(app: AppHandle, path: String) -> Result<SavedAttach
             });
         }
     };
+    if copied > MAX_ATTACHMENT_BYTES {
+        if let Some(parent) = dest.parent() {
+            let _ = fs::remove_dir_all(parent);
+        }
+        return Err("File is too large (max 80 MB)".to_string());
+    }
     Ok(SavedAttachment {
         name: safe,
         path: dest.to_string_lossy().to_string(),
@@ -1195,8 +1306,8 @@ fn build_updater(
     let url: tauri::Url = feed.parse().map_err(|e| format!("Invalid update feed URL: {e}"))?;
     let host = url.host_str().unwrap_or("");
     let is_https = url.scheme() == "https";
-    let is_local_http =
-        url.scheme() == "http" && (host == "localhost" || host == "127.0.0.1" || host == "::1");
+    let is_local_http = url.scheme() == "http"
+        && (host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]");
     if !is_https && !is_local_http {
         return Err(
             "The update feed URL must use HTTPS (http://localhost is allowed for testing).".to_string(),

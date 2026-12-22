@@ -64,7 +64,29 @@ export interface FeedSysNoteItem extends BaseItem {
   text: string;
   title?: string;
   detail?: string;
+  meta?: string;
+  collapsible?: boolean;
   tone?: 'normal' | 'error';
+}
+
+function compactTokenCount(n: unknown): string {
+  if (typeof n !== 'number' || !isFinite(n) || n <= 0) return '';
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
+  if (n >= 10_000) return `${(n / 1000).toFixed(0)}k`;
+  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
+  return String(Math.round(n));
+}
+
+function compactionMeta(msg: any): string | undefined {
+  const before = typeof msg.tokensBefore === 'number' ? msg.tokensBefore : undefined;
+  const after = typeof msg.estimatedTokensAfter === 'number' ? msg.estimatedTokensAfter : undefined;
+  if (before == null && after == null) return undefined;
+  if (before != null && after != null) {
+    const saved = before > 0 ? Math.round((1 - after / before) * 100) : 0;
+    return `~${compactTokenCount(before)} → ~${compactTokenCount(after)} tokens${saved > 0 ? ` · ${saved}% smaller` : ''}`;
+  }
+  if (before != null) return `~${compactTokenCount(before)} tokens before compaction`;
+  return `~${compactTokenCount(after)} tokens after compaction`;
 }
 
 export type FeedItem = FeedUserItem | FeedAssistantItem | FeedToolItem | FeedBashItem | FeedSysNoteItem;
@@ -259,7 +281,9 @@ export function buildRows(input: BuildFeedInput): FeedRow[] {
           key: `compaction-${i}`,
           text: 'Context compacted',
           title: 'Context compacted',
-          detail: typeof msg.summary === 'string' ? msg.summary.slice(0, 4000) : undefined,
+          detail: typeof msg.summary === 'string' ? msg.summary.slice(0, 12000) : undefined,
+          meta: compactionMeta(msg),
+          collapsible: true,
           ts,
           fresh: false,
         });

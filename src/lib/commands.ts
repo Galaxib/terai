@@ -14,9 +14,11 @@ export const BUILTINS: BuiltinDef[] = [
   { name: 'thinking', description: 'Set the thinking level', argHint: '[level]' },
   { name: 'resume', description: 'Switch to another conversation' },
   { name: 'name', description: 'Rename this conversation', argHint: '[name]', insertOnly: true },
-  { name: 'compact', description: 'Compact the conversation context', argHint: '[instructions]', insertOnly: true },
+  { name: 'compact', description: 'Summarize older messages to free up context', argHint: '[instructions]' },
   { name: 'session', description: 'Show session details and usage' },
   { name: 'fork', description: 'Branch a new conversation from an earlier message' },
+  { name: 'rewind', description: 'Rewind conversation and files to before a message' },
+  { name: 'redo-rewind', description: 'Undo the last rewind' },
   { name: 'clone', description: 'Duplicate this conversation' },
   { name: 'export', description: 'Export the conversation as HTML', argHint: '[path]' },
   { name: 'copy', description: 'Copy the last reply' },
@@ -53,8 +55,11 @@ export function buildPalette(query: string, discovered: CommandInfo[]): PaletteO
     }
   }
 
+  const builtinNames = new Set(BUILTINS.map((b) => b.name.toLowerCase()));
   for (const c of discovered) {
     if (!c?.name) continue;
+    const lowerName = c.name.toLowerCase();
+    if (builtinNames.has(lowerName) || lowerName === 'terai-rewind-to') continue;
     const hay = `${c.name} ${c.description ?? ''}`.toLowerCase();
     if (!q || hay.includes(q)) {
       opts.push({
@@ -67,7 +72,7 @@ export function buildPalette(query: string, discovered: CommandInfo[]): PaletteO
     }
   }
 
-  return opts.slice(0, 14);
+  return opts.slice(0, 20);
 }
 
 export const THINKING_DESCRIPTIONS: Record<string, string> = {

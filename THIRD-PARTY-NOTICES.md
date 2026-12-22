@@ -11,8 +11,11 @@ The NSIS installer built with `npm run tauri build` (after `npm run payload`) bu
 |---|---|---|---|---|
 | **pi coding agent** (`@earendil-works/pi-coding-agent`) | 1.10.0 | MIT | Copyright (c) 2026 Earendil Inc. — https://github.com/earendil-works/pi | [`licenses/pi-coding-agent-LICENSE.txt`](licenses/pi-coding-agent-LICENSE.txt) |
 | **Node.js** runtime (`node.exe`) | 22.x standalone build from the pi managed install | MIT, plus bundled third-party components listed inside the Node.js license file | Copyright Node.js contributors and respective third parties — https://nodejs.org | [`licenses/Node.js-LICENSE.txt`](licenses/Node.js-LICENSE.txt) |
+| **pi-claude-rewind** (`Wcowin/pi-claude-rewind`) | 0.1.2 | MIT | Copyright (c) 2026 Wcowin — https://github.com/Wcowin/pi-claude-rewind | [`licenses/pi-claude-rewind-LICENSE.txt`](licenses/pi-claude-rewind-LICENSE.txt) |
 
 The Node.js license file is a single document that includes the MIT license for Node.js **and** the licenses of the third-party libraries bundled inside the official Node.js binary — keep it together with the Node runtime when redistributing.
+
+`pi-claude-rewind` is embedded into the TerAI executable and written to `%APPDATA%\com.terai.app\extensions\claude-rewind\` at startup so pi loads it automatically via `-e` (no separate install needed). TerAI adds a small MIT bridge command (`terai-rewind-to`) on top of the upstream extension; its MIT license text is preserved there too.
 
 If you build a newer release, update the versions above and copy the current license files for pi and Node.js into `licenses/` before sharing the installer.
 
@@ -75,6 +78,6 @@ TerAI and everything in this repository are provided **"as is", without warranty
 If you hand out an installer or post a release:
 
 1. Include [`LICENSE`](LICENSE) and this `THIRD-PARTY-NOTICES.md` with the release assets.
-2. Include the `licenses/` folder (pi MIT license, Node.js license + third-party notices).
+2. Include the `licenses/` folder (pi MIT license, Node.js license + third-party notices, pi-claude-rewind MIT license).
 3. Don't strip the `pi-payload/scripts/` helper files from the installer; keep `TAURI_SIGNING_PRIVATE_KEY` private and out of any archive you publish.
 4. Verify the versions of pi and Node listed above still match what your `npm run payload` bundled, and update this file if they changed.

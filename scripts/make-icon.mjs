@@ -9,7 +9,7 @@ const SS = 3; // supersampling factor per axis
 
 const BG = [26, 26, 30];        // #1A1A1E
 const BORDER = [58, 58, 64];    // #3A3A40
-const FG = [242, 242, 243];     // #F2F2F3
+const FG = [84, 190, 255];      // #54BEFF
 
 function insideRoundRect(x, y, rx, ry, rw, rh, r) {
   const cx = Math.max(rx + r, Math.min(x, rx + rw - r));

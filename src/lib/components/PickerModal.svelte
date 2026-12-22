@@ -3,7 +3,7 @@
   import { Search, Check, X } from '@lucide/svelte';
   import Modal from './Modal.svelte';
   import { app } from '../state.svelte';
-  import { setModel, setThinking, switchSession, forkFromEntry, closePicker } from '../session';
+  import { setModel, setThinking, switchSession, forkFromEntry, rewindToEntry, closePicker } from '../session';
   import { THINKING_DESCRIPTIONS } from '../commands';
 
   interface Row {
@@ -20,6 +20,7 @@
   let search = $state(picker?.type === 'model' ? (picker.query ?? '') : '');
   let selected = $state(0);
   let searchEl: HTMLInputElement | undefined;
+  let listEl: HTMLDivElement | undefined;
 
   let title = $derived(
     type === 'model'
@@ -28,10 +29,14 @@
         ? 'Thinking effort'
         : type === 'resume'
           ? 'Switch conversation'
-          : 'Fork from a message',
+          : type === 'rewind'
+            ? 'Rewind conversation'
+            : 'Fork from a message',
   );
-  let hasSearch = $derived(type === 'model' || type === 'resume');
-  let searchPlaceholder = $derived(type === 'model' ? 'Search models…' : 'Search conversations…');
+  let hasSearch = $derived(type === 'model' || type === 'resume' || type === 'rewind');
+  let searchPlaceholder = $derived(
+    type === 'model' ? 'Search models…' : type === 'resume' ? 'Search conversations…' : 'Search messages…',
+  );
 
   function relDay(ms: number): string {
     if (!ms) return '';
@@ -85,6 +90,18 @@
           onPick: () => void switchSession(s.path),
         }));
     }
+    if (type === 'rewind') {
+      const list = picker?.rewindMessages ?? [];
+      return list
+        .map((m, i) => ({ m, n: i + 1 }))
+        .filter(({ m }) => !q || m.text.toLowerCase().includes(q))
+        .map(({ m, n }) => ({
+          key: m.entryId,
+          title: m.text.replace(/\s+/g, ' ').trim().slice(0, 120) || `Message ${n}`,
+          subtitle: 'Rewind to before this message',
+          onPick: () => void rewindToEntry(m.entryId),
+        }));
+    }
     const list = picker?.forkMessages ?? [];
     return list.map((m, i) => ({
       key: m.entryId,
@@ -97,6 +114,15 @@
   $effect(() => {
     void search;
     selected = 0;
+  });
+
+  $effect(() => {
+    const idx = selected;
+    if (!rows.length) return;
+    void tick().then(() => {
+      const el = listEl?.querySelectorAll<HTMLElement>('.picker-row')[idx];
+      if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'nearest' });
+    });
   });
 
   $effect(() => {
@@ -150,7 +176,7 @@
       </div>
     {/if}
 
-    <div class="picker-list">
+    <div class="picker-list" bind:this={listEl}>
       {#if rows.length === 0}
         <div class="picker-empty">No matches</div>
       {/if}
@@ -159,6 +185,7 @@
           class="picker-row"
           class:selected={i === selected}
           onmouseenter={() => (selected = i)}
+          onfocus={() => (selected = i)}
           onclick={() => row.onPick()}
         >
           <div class="row-main">

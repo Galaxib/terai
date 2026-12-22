@@ -200,7 +200,7 @@
     if (e.key === 'Escape') {
       if (paletteOpen) {
         paletteDismissed = true;
-      } else if (app.isStreaming) {
+      } else if (app.isStreaming || app.isCompacting) {
         e.preventDefault();
         void abortRun();
       }

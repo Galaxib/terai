@@ -141,6 +141,18 @@ md.renderer.rules.image = (tokens, idx, options, env, self) => {
   return defaultImage(tokens, idx, options, env, self);
 };
 
+// Wrap tables so wide tables scroll horizontally instead of squeezing cells.
+const defaultTableOpen =
+  md.renderer.rules.table_open ??
+  ((tokens, idx, options, _env, self) => self.renderToken(tokens, idx, options));
+md.renderer.rules.table_open = (tokens, idx, options, env, self) =>
+  `<div class="md-table-wrap">${defaultTableOpen(tokens, idx, options, env, self)}`;
+const defaultTableClose =
+  md.renderer.rules.table_close ??
+  ((tokens, idx, options, _env, self) => self.renderToken(tokens, idx, options));
+md.renderer.rules.table_close = (tokens, idx, options, env, self) =>
+  `${defaultTableClose(tokens, idx, options, env, self)}</div>`;
+
 export function renderMarkdown(text: string): string {
   try {
     return md.render(text ?? '');

@@ -60,7 +60,9 @@
         r.item.thinking.length > 0,
     ),
   );
-  let showTyping = $derived(!!app.retryNote || (app.isStreaming && !streamingHasContent && !hasLiveThinking));
+  let showTyping = $derived(
+    !!app.retryNote || app.isCompacting || (app.isStreaming && !streamingHasContent && !hasLiveThinking),
+  );
   let runningTool = $derived.by(() => {
     const list = Object.values(app.toolExec || {}).filter((x: any) => x && x.status === 'running') as any[];
     return list.length ? list[list.length - 1] : null;

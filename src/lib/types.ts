@@ -212,9 +212,10 @@ export interface StoredSettings {
 }
 
 export interface PickerState {
-  type: 'model' | 'thinking' | 'resume' | 'fork' | 'settings';
+  type: 'model' | 'thinking' | 'resume' | 'fork' | 'rewind' | 'settings';
   query?: string;
   forkMessages?: { entryId: string; text: string }[];
+  rewindMessages?: { entryId: string; text: string }[];
 }
 
 export interface TextPromptRequest {

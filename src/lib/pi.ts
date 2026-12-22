@@ -92,7 +92,7 @@ function rejectAll(tab: string, reason: string) {
 }
 
 /** Send a JSON-RPC command to a tab's pi process and resolve with the response's `data`. */
-export function rpc<T = any>(command: Record<string, any>, tab?: string): Promise<T> {
+export function rpc<T = any>(command: Record<string, any>, tab?: string, timeoutMs: number = RPC_TIMEOUT_MS): Promise<T> {
   const target = resolveTab(tab);
   const id = `c${nextId++}`;
   const key = `${target}:${id}`;
@@ -102,7 +102,7 @@ export function rpc<T = any>(command: Record<string, any>, tab?: string): Promis
       if (!pending.has(key)) return;
       pending.delete(key);
       reject(new Error('Timed out waiting for pi to respond'));
-    }, RPC_TIMEOUT_MS);
+    }, timeoutMs);
     pending.set(key, { resolve, reject, timer });
     invoke('send_pi', { tab: target, command: cmd }).catch((e) => {
       const p = pending.get(key);
