@@ -15,9 +15,9 @@ The fun bits I've tinkered with so far:
 - **8 themes** — 4 dark + 4 light, live-preview picker in Settings → Appearance, plus an optional **Frosted glass** toggle (a semi-transparent Acrylic window — your desktop softly blurs through the translucent panels with drifting theme light — over any theme) and profile customization (your name/avatar/status and the assistant's)
 - **Pastel code blocks** — syntax highlighting in soft multi-hue colors, copy buttons, wide single-row tooltips
 - **Little battery tube** — a compact usage gauge in the header that fills up with context usage (neutral → amber → red)
-- **Rewind** — `/rewind` restores both the conversation and your workspace files to before an earlier message (powered by the bundled `pi-claude-rewind` extension; uses shadow-Git snapshots when Git is available and a built-in local snapshot store when it isn't), with `/redo-rewind` to undo the last rewind
+- **Rewind** — `/rewind` restores both the conversation and your workspace files to before an earlier message (powered by the bundled `pi-claude-rewind` extension; uses shadow-Git snapshots when Git is available and a built-in local snapshot store when it isn't), with `/redo-rewind` to undo the last rewind. Rewind skips the home folder itself and very large workspaces (over 20,000 files or 512 MB) — choose a project folder as your workspace to enable file restore.
 - **Hide messages** — slide the current conversation out to the left when you want a quiet screen
-- **Installer + sign-in helper** — a self-contained installer that sets up TerAI and (if missing) pi + Node, then offers to sign in with your account or an API key
+- **Installer + sign-in helper** — a self-contained installer that sets up TerAI and (if missing) pi + Node, then offers to sign in with your account or an API key; API keys are checked against the provider before setup reports success
 - **Signed auto-updater** — optional in-app updates from a signed feed
 
 ## Getting it

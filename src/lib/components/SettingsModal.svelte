@@ -6,7 +6,7 @@
   import AvatarCropper from './AvatarCropper.svelte';
   import CreditsModal from './CreditsModal.svelte';
   import { app } from '../state.svelte';
-  import { closePicker, applySettings, pickWorkspaceFolder, changeWorkspace } from '../session';
+  import { closePicker, applySettings, pickWorkspaceFolder, changeWorkspace, signInToPi, reconnect } from '../session';
   import { fileToProfileSource } from '../images';
   import { themesByMode, themeById, type ThemeMode } from '../themeMeta';
   import { updater } from '../updater.svelte';
@@ -25,6 +25,18 @@
     } catch {
       app.toast('Could not open the release page');
     }
+  }
+
+  async function openSignIn() {
+    closePicker();
+    await signInToPi();
+  }
+
+  async function refreshConnection() {
+    closePicker();
+    app.toast('Reconnecting…');
+    await reconnect();
+    if (app.connected) app.toast('Reconnected');
   }
 
   type PhotoTarget = 'user' | 'assistant';
@@ -284,6 +296,15 @@
           <label class="radio-row"><input type="radio" name="motion" value="full" bind:group={motion} /><span>Full animations</span></label>
           <label class="radio-row"><input type="radio" name="motion" value="reduced" bind:group={motion} /><span>Reduced motion</span></label>
         </div>
+      </div>
+
+      <div class="set-section">
+        <div class="sec-label">pi account</div>
+        <div class="acct-actions">
+          <button type="button" class="btn ghost small" onclick={() => void openSignIn()}>Sign in to pi…</button>
+          <button type="button" class="btn ghost small" onclick={() => void refreshConnection()}>Reconnect</button>
+        </div>
+        <div class="set-hint">Sign in with a browser or API key. The helper verifies API keys with the provider before finishing; use Reconnect after changing credentials.</div>
       </div>
 
       <div class="set-section">
@@ -610,6 +631,16 @@
     font-size: 12px;
     line-height: 1.45;
     color: var(--danger);
+  }
+  .acct-actions {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .acct-actions .btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
   }
   .update-actions {
     flex: none;

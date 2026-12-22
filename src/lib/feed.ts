@@ -89,6 +89,13 @@ function compactionMeta(msg: any): string | undefined {
   return `~${compactTokenCount(after)} tokens after compaction`;
 }
 
+function assistantErrorText(raw: string): string {
+  if (/authentication_error|invalid credential|invalid x-api-key|incorrect api key|api key not valid|api_key_invalid|api key appears to be invalid/i.test(raw)) {
+    return `Authentication failed — the provider rejected the saved API key.\nOpen Settings → pi account → Sign in to pi… to enter a valid key for the right provider, then click Reconnect.\n\n${raw}`;
+  }
+  return raw;
+}
+
 export type FeedItem = FeedUserItem | FeedAssistantItem | FeedToolItem | FeedBashItem | FeedSysNoteItem;
 
 export type FeedRow =
@@ -230,7 +237,7 @@ export function buildRows(input: BuildFeedInput): FeedRow[] {
           .filter((b) => b && b.type === 'text' && typeof b.text === 'string')
           .map((b) => b.text)
           .join('\n\n');
-        const error = am.stopReason === 'error' ? am.errorMessage || 'The request failed.' : undefined;
+        const error = am.stopReason === 'error' ? assistantErrorText(am.errorMessage || 'The request failed.') : undefined;
         const aborted = am.stopReason === 'aborted';
 
         if (text.trim() || thinking.length || error) {

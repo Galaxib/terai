@@ -6,7 +6,7 @@
   import MessageRow from './MessageRow.svelte';
   import { app } from '../state.svelte';
   import { buildRows } from '../feed';
-  import { reconnect, changeWorkspaceDialog, signInToPi } from '../session';
+  import { reconnect, changeWorkspaceDialog, signInToPi, needsPiSignIn } from '../session';
   import ThinkingIcon from './icons/ThinkingIcon.svelte';
   import ProcessingIcon from './icons/ProcessingIcon.svelte';
 
@@ -42,14 +42,7 @@
   );
 
   // No authenticated provider/model yet (fresh PC before the first `pi auth login`).
-  let needsSignIn = $derived(
-    app.connected &&
-      !app.connectionError &&
-      (app.models.length === 0 ||
-        !app.model ||
-        app.model.provider === 'unknown' ||
-        app.model.id === 'unknown'),
-  );
+  let needsSignIn = $derived(needsPiSignIn());
 
   let hasLiveThinking = $derived(
     rows.some(

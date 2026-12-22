@@ -6,6 +6,7 @@ import { getAgentDir, type ExtensionAPI, type SessionEntry } from "@earendil-wor
 import { createHash } from "node:crypto";
 import { execFile, execFileSync } from "node:child_process";
 import { copyFile, cp, lstat, mkdir, readFile, readdir, readlink, rename, rm, rmdir, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 
@@ -36,6 +37,8 @@ interface Messages {
   restoredChanges: (count: number) => string;
   restoreFailed: (error: string) => string;
   snapshotsUnavailable: string;
+  homeWorkspaceSnapshotsOff: string;
+  snapshotTooLarge: (files: number, megabytes: number) => string;
   statusDescription: string;
   notReady: string;
   undoAvailable: string;
@@ -69,6 +72,10 @@ const MESSAGES: Record<Locale, Messages> = {
     restoreFailed: (error) => `Workspace restore failed; conversation was not changed: ${error}`,
     snapshotsUnavailable:
       "Workspace snapshots are unavailable — restart TerAI. If this keeps happening, make sure TerAI can write to your user profile folder.",
+    homeWorkspaceSnapshotsOff:
+      "Rewind can't snapshot your home folder — choose a project folder as the workspace to enable file restore.",
+    snapshotTooLarge: (files, megabytes) =>
+      `Workspace is too large for Rewind snapshots (limit: ${files.toLocaleString()} files / ${megabytes} MB). Choose a smaller project folder.`,
     statusDescription: "Show Rewind restore points and latest restore status",
     notReady: "Rewind is not ready",
     undoAvailable: "available",
@@ -100,6 +107,10 @@ const MESSAGES: Record<Locale, Messages> = {
     restoredChanges: (count) => `已恢复 ${count} 个文件变更`,
     restoreFailed: (error) => `代码恢复失败，对话未切换：${error}`,
     snapshotsUnavailable: "工作区快照不可用——请重启 TerAI；如果仍然失败，请确认 TerAI 可以写入你的用户配置文件夹。",
+    homeWorkspaceSnapshotsOff:
+      "Rewind 无法为用户主文件夹创建快照——请选择项目文件夹作为工作区以启用文件恢复。",
+    snapshotTooLarge: (files, megabytes) =>
+      `工作区过大，无法创建 Rewind 快照（上限：${files} 个文件 / ${megabytes} MB）。请选择较小的项目文件夹。`,
     statusDescription: "查看 Rewind 历史恢复点和最近恢复状态",
     notReady: "Rewind 尚未就绪",
     undoAvailable: "可撤销",
@@ -198,6 +209,7 @@ interface RuntimeState {
   manifest?: Manifest;
   pending?: PendingSnapshot;
   ready: boolean;
+  snapshotDisabled?: string;
   suppressTreeRestore: boolean;
   operation: Promise<void>;
 }
@@ -208,11 +220,16 @@ interface GitResult {
 }
 
 const LOCAL_STORE_VERSION = 1;
+const MAX_SNAPSHOT_FILES = 20_000;
+const MAX_SNAPSHOT_BYTES = 512 * 1024 * 1024;
+const MAX_SNAPSHOT_MEGABYTES = MAX_SNAPSHOT_BYTES / (1024 * 1024);
 const LOCAL_EXCLUDED_DIR_NAMES = new Set([
   ".git",
   ".jj",
   ".svn",
   ".hg",
+  ".pi",
+  "AppData",
   "node_modules",
   "DerivedData",
   ".build",
@@ -335,6 +352,60 @@ function localExcluded(relPath: string, isDir: boolean): boolean {
   if (isDir && parts.length >= 2 && parts[parts.length - 2] === "Carthage" && name === "Build") return true;
   if (!isDir && (name === ".DS_Store" || name.endsWith(".xcuserstate"))) return true;
   return false;
+}
+
+function snapshotUnavailable(message: string): Error {
+  const error = new Error(message) as Error & { code?: string };
+  error.code = "TERAI_SNAPSHOT_UNAVAILABLE";
+  return error;
+}
+
+function samePath(a: string, b: string): boolean {
+  return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
+function isHomeOrRootFolder(workTree: string): boolean {
+  const resolved = resolve(workTree);
+  const home = resolve(homedir());
+  return samePath(resolved, home) || dirname(resolved) === resolved;
+}
+
+/**
+ * Refuse to snapshot enormous workspaces (most notably a user's home folder,
+ * which is TerAI's default workspace on a fresh install). Without this guard a
+ * single prompt would try to hash/copy gigabytes before pi can respond.
+ */
+async function assertWorkspaceWithinSnapshotLimits(workTree: string): Promise<void> {
+  const messages = MESSAGES[detectLocale()];
+  if (isHomeOrRootFolder(workTree)) {
+    throw snapshotUnavailable(messages.homeWorkspaceSnapshotsOff);
+  }
+  const tooLarge = () => snapshotUnavailable(messages.snapshotTooLarge(MAX_SNAPSHOT_FILES, MAX_SNAPSHOT_MEGABYTES));
+  let files = 0;
+  let bytes = 0;
+  const walk = async (absDir: string, relDir: string): Promise<void> => {
+    const names = await readdir(absDir);
+    for (const name of names) {
+      const abs = join(absDir, name);
+      const rel = relDir ? `${relDir}/${name}` : name;
+      const info = await lstat(abs);
+      if (localExcluded(rel, !info.isFile())) continue;
+      if (info.isSymbolicLink()) {
+        files++;
+        if (files > MAX_SNAPSHOT_FILES) throw tooLarge();
+        continue;
+      }
+      if (info.isDirectory()) {
+        await walk(abs, rel);
+        continue;
+      }
+      if (!info.isFile()) continue;
+      files++;
+      bytes += info.size;
+      if (files > MAX_SNAPSHOT_FILES || bytes > MAX_SNAPSHOT_BYTES) throw tooLarge();
+    }
+  };
+  await walk(workTree, "");
 }
 
 function localRefFileName(refName: string): string {
@@ -659,6 +730,8 @@ export async function initializeShadowRepository(gitDir: string, workTree: strin
       ".jj/",
       ".svn/",
       ".hg/",
+      ".pi/",
+      "AppData/",
       ".DS_Store",
       "node_modules/",
       "DerivedData/",
@@ -781,6 +854,7 @@ export async function createWorkspaceSnapshot(
   refName: string,
   message: string,
 ): Promise<string> {
+  await assertWorkspaceWithinSnapshotLimits(workTree);
   if (await isLocalStore(gitDir)) {
     return createLocalWorkspaceSnapshot(gitDir, workTree, refName);
   }
@@ -1116,6 +1190,7 @@ export default function claudeRewind(pi: ExtensionAPI): void {
         await pruneMissingSnapshots(state.manifest, gitDir, ctx.cwd);
       }
       state.pending = undefined;
+      state.snapshotDisabled = isHomeOrRootFolder(ctx.cwd) ? messages.homeWorkspaceSnapshotsOff : undefined;
       state.ready = true;
       state.suppressTreeRestore = false;
       await pruneCheckpoints(state);
@@ -1133,6 +1208,7 @@ export default function claudeRewind(pi: ExtensionAPI): void {
   // previous prompt and shift every checkpoint by one.
   pi.on("before_agent_start", async (event, ctx) => {
     if (event.messageType === "custom" || typeof event.prompt !== "string") return;
+    if (state.snapshotDisabled) return;
     await queue(state, async () => {
       if (!state.ready || !state.gitDir || !state.cwd || !state.manifest) return;
       const createdAt = new Date().toISOString();
@@ -1149,8 +1225,12 @@ export default function claudeRewind(pi: ExtensionAPI): void {
       };
       state.manifest.redo = undefined;
     }).catch((error) => {
+      const message = error instanceof Error ? error.message : String(error);
+      if ((error as { code?: string } | undefined)?.code === "TERAI_SNAPSHOT_UNAVAILABLE") {
+        state.snapshotDisabled = message;
+      }
       state.pending = undefined;
-      ctx.ui.notify(messages.checkpointFailed(error instanceof Error ? error.message : String(error)), "warning");
+      ctx.ui.notify(messages.checkpointFailed(message), "warning");
     });
   });
 
@@ -1201,6 +1281,11 @@ export default function claudeRewind(pi: ExtensionAPI): void {
     const targetEntry = ctx.sessionManager.getEntry(event.preparation.targetId);
     const isUserPrompt = textFromUserEntry(targetEntry) !== undefined;
     if (!isUserPrompt) return;
+
+    if (state.snapshotDisabled) {
+      if (ctx.hasUI) ctx.ui.notify(state.snapshotDisabled, "warning");
+      return { cancel: true };
+    }
 
     if (!state.ready || !state.gitDir || !state.cwd || !state.stateDir || !state.manifest) {
       if (ctx.hasUI) ctx.ui.notify(messages.snapshotsUnavailable, "error");
@@ -1278,6 +1363,10 @@ export default function claudeRewind(pi: ExtensionAPI): void {
   pi.registerCommand("rewind-status", {
     description: messages.statusDescription,
     handler: async (_args, ctx) => {
+      if (state.snapshotDisabled) {
+        ctx.ui.notify(state.snapshotDisabled, "warning");
+        return;
+      }
       if (!state.ready || !state.manifest) {
         ctx.ui.notify(messages.notReady, "warning");
         return;

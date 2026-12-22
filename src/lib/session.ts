@@ -599,6 +599,18 @@ async function refreshStats(tab: string = curTabId()) {
   }
 }
 
+/** True while pi is connected but has no usable authenticated provider/model yet. */
+export function needsPiSignIn(): boolean {
+  return (
+    app.connected &&
+    !app.connectionError &&
+    (app.models.length === 0 ||
+      !app.model ||
+      app.model.provider === 'unknown' ||
+      app.model.id === 'unknown')
+  );
+}
+
 async function refreshAfterSettle(tab: string = curTabId()) {
   const epoch = withTab(tab, () => app.sessionEpoch);
   const seq = withTab(tab, () => ++app.statsSeq);
@@ -1008,6 +1020,15 @@ export async function sendMessage(
     }
   }
 
+  if (needsPiSignIn()) {
+    app.messagesHidden = false;
+    app.toast('Sign in to pi first');
+    app.addNote({
+      text: 'Sign in to pi before sending a message — click “Sign in to pi…” above or run /login, then press Refresh.',
+    });
+    return false;
+  }
+
   let message = text;
   if (files.length) {
     const lines = files.map((f) => {
@@ -1028,7 +1049,10 @@ export async function sendMessage(
   app.messagesHidden = false;
   const cmd: Record<string, any> = { type: 'prompt', message };
   if (images.length) cmd.images = images;
-  if (app.isStreaming) cmd.streamingBehavior = 'followUp';
+  // Always supply a queue mode: pi may already be processing even when the UI
+  // has not observed it yet (e.g. while a before_agent_start hook is running),
+  // and pi rejects prompts without streamingBehavior in that state.
+  cmd.streamingBehavior = 'followUp';
 
   try {
     const res = await pi.rpc<{ disposition?: string }>(cmd);
@@ -1070,6 +1094,9 @@ export async function runBuiltin(name: string, rest: string): Promise<void> {
     switch (cmd) {
       case 'new':
         await newSession();
+        break;
+      case 'login':
+        await signInToPi();
         break;
       case 'model':
         if (rest) await setModelByQuery(rest);

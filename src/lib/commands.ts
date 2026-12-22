@@ -10,6 +10,7 @@ export interface BuiltinDef {
 
 export const BUILTINS: BuiltinDef[] = [
   { name: 'new', description: 'Start a new conversation' },
+  { name: 'login', description: 'Sign in to pi (browser or API key)' },
   { name: 'model', description: 'Switch the model', argHint: '[provider/model]' },
   { name: 'thinking', description: 'Set the thinking level', argHint: '[level]' },
   { name: 'resume', description: 'Switch to another conversation' },
