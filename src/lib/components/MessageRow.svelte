@@ -1,10 +1,11 @@
 <script lang="ts">
-  import { Copy, Reply, Terminal, ChevronRight, FileText } from '@lucide/svelte';
+  import { Copy, Rewind, Terminal, ChevronRight, FileText } from '@lucide/svelte';
   import Avatar from './Avatar.svelte';
   import Markdown from './Markdown.svelte';
   import ToolCard from './ToolCard.svelte';
   import ThinkingIcon from './icons/ThinkingIcon.svelte';
   import { app } from '../state.svelte';
+  import { rewindToMessageAt } from '../session';
   import { copyText } from '../clipboard';
   import { formatClock, type FeedItem } from '../feed';
   import { imageSrc } from '../images';
@@ -38,20 +39,30 @@
   let noteOpen = $state(false);
   let thinkingOpen = $state(false);
   let thinkingAutoOpened = $state(false);
+  let thinkingFollow = $state(true);
   let liveThinking = $derived(item.kind === 'assistant' && item.streaming && item.thinking.length > 0);
   $effect(() => {
     if (liveThinking && !thinkingAutoOpened) {
       thinkingOpen = true;
       thinkingAutoOpened = true;
+      thinkingFollow = true;
     } else if (!item.streaming && thinkingAutoOpened) {
       thinkingAutoOpened = false;
       thinkingOpen = false;
     }
   });
 
-  // Keep a long live thought pinned to its newest lines too.
+  function onThinkingScroll(e: Event) {
+    const el = e.currentTarget as HTMLElement;
+    // Follow only while the reader is pinned to the very bottom; scrolling up
+    // to read earlier reasoning pauses the live auto-scroll until they return.
+    thinkingFollow = el.scrollHeight - el.scrollTop - el.clientHeight <= 2;
+  }
+
+  // Keep a long live thought pinned to its newest lines while following.
   $effect(() => {
     if (!item.streaming || item.kind !== 'assistant') return;
+    if (!thinkingFollow) return;
     void item.thinking.map((t) => t.text.length).join(',');
     const bodies = contentEl?.querySelectorAll<HTMLElement>('.thinking-body');
     bodies?.forEach((b) => {
@@ -74,20 +85,9 @@
     copyText(text).then((ok) => app.toast(ok ? 'Copied' : 'Could not copy'));
   }
 
-  function replyBody() {
-    let text = '';
-    if (item.kind === 'user') text = userView.text || item.text;
-    else if (item.kind === 'assistant') text = item.text;
-    else if (item.kind === 'tool') {
-      text = (item.content ?? [])
-        .filter((c: any) => c && c.type === 'text' && typeof c.text === 'string')
-        .map((c: any) => c.text)
-        .join(' ');
-    }
-    if (!text.trim()) text = item.kind === 'user' ? '[image]' : '';
-    if (!text.trim()) return;
-    app.replyTo = { author: displayName, text };
-    app.focusComposer();
+  function rewindBody() {
+    const index = item.sourceIndex ?? Math.max(0, app.messages.length - 1);
+    void rewindToMessageAt(index);
   }
 </script>
 
@@ -180,7 +180,7 @@
                   <span class="thinking-label">Thought process</span>
                 {/if}
               </summary>
-              <div class="thinking-body">{t.text}</div>
+              <div class="thinking-body" onscroll={onThinkingScroll}>{t.text}</div>
             </details>
           {/each}
         {/if}
@@ -225,8 +225,8 @@
         <button onclick={copyBody} title="Copy message" aria-label="Copy message">
           <Copy size={15} />
         </button>
-        <button onclick={replyBody} title="Reply" aria-label="Reply to message">
-          <Reply size={15} />
+        <button onclick={rewindBody} title="Rewind to before this message" aria-label="Rewind to before this message">
+          <Rewind size={15} />
         </button>
       </div>
     </div>
@@ -280,6 +280,7 @@
   .msg-head {
     display: flex;
     align-items: baseline;
+    user-select: none;
     gap: 7px;
     line-height: 20px;
     margin-bottom: 2px;
@@ -335,6 +336,7 @@
   }
   .msg-text {
     user-select: text;
+    cursor: text;
     word-break: break-word;
     font-size: 15px;
     line-height: 1.5;
@@ -345,6 +347,7 @@
   }
   .assistant-text {
     user-select: text;
+    cursor: text;
     min-height: 20px;
   }
   .stream-caret {
@@ -380,6 +383,7 @@
   .msg-error {
     margin-top: 6px;
     color: var(--text-strong);
+    cursor: text;
     background: var(--bg-surface);
     border: 1px solid var(--border-strong);
     border-radius: 8px;
@@ -484,6 +488,7 @@
     max-height: 280px;
     overflow: auto;
     user-select: text;
+    cursor: text;
   }
   .thinking-body::before {
     content: '“';
@@ -515,6 +520,7 @@
     top: -12px;
     right: 8px;
     display: flex;
+    user-select: none;
     gap: 2px;
     background: var(--bg-overlay);
     border: 1px solid var(--border);

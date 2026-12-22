@@ -15,6 +15,7 @@ export interface ThinkingView {
 
 interface BaseItem {
   key: string;
+  sourceIndex?: number;
   ts: number;
   fresh: boolean;
   sender: 'user' | 'assistant' | 'system';
@@ -154,6 +155,7 @@ function toolItem(
   ts: number,
   fresh: boolean,
   key: string,
+  sourceIndex?: number,
 ): FeedToolItem {
   const args = tc.arguments && typeof tc.arguments === 'object' ? tc.arguments : exec?.args && typeof exec.args === 'object' ? exec.args : {};
   let status: FeedToolItem['status'];
@@ -177,6 +179,7 @@ function toolItem(
     kind: 'tool',
     sender: 'assistant',
     key,
+    sourceIndex,
     toolCallId: tc.id,
     name: tc.name || exec?.name || 'tool',
     args,
@@ -222,7 +225,7 @@ export function buildRows(input: BuildFeedInput): FeedRow[] {
       case 'user': {
         const { text, images } = splitUserContent(msg.content);
         if (text.trim() || images.length) {
-          items.push({ kind: 'user', sender: 'user', key: `user-${i}`, text, images, ts, fresh });
+          items.push({ kind: 'user', sender: 'user', key: `user-${i}`, sourceIndex: i, text, images, ts, fresh });
         }
         break;
       }
@@ -245,6 +248,7 @@ export function buildRows(input: BuildFeedInput): FeedRow[] {
             kind: 'assistant',
             sender: 'assistant',
             key: `assistant-${i}`,
+            sourceIndex: i,
             text,
             thinking,
             error,
@@ -258,7 +262,7 @@ export function buildRows(input: BuildFeedInput): FeedRow[] {
           if (b && b.type === 'toolCall' && b.id) {
             const tc = b as ToolCall;
             referencedToolCalls.add(tc.id);
-            items.push(toolItem(tc, toolResults.get(tc.id), toolExec[tc.id], ts, fresh, `tool-${tc.id}`));
+            items.push(toolItem(tc, toolResults.get(tc.id), toolExec[tc.id], ts, fresh, `tool-${tc.id}`, i));
           }
         }
         break;
@@ -272,6 +276,7 @@ export function buildRows(input: BuildFeedInput): FeedRow[] {
           kind: 'bash',
           sender: 'assistant',
           key: `bash-${i}`,
+          sourceIndex: i,
           command: String(msg.command ?? ''),
           output: String(msg.output ?? ''),
           exitCode: typeof msg.exitCode === 'number' ? msg.exitCode : undefined,
@@ -315,6 +320,7 @@ export function buildRows(input: BuildFeedInput): FeedRow[] {
               kind: 'assistant',
               sender: 'assistant',
               key: `custom-${i}`,
+              sourceIndex: i,
               text,
               thinking: [],
               ts,

@@ -1,16 +1,234 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fs;
+use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_updater::UpdaterExt;
+
+/* ------------------------------------------------------------------ */
+/* persistent logs                                                     */
+/* ------------------------------------------------------------------ */
+
+const MAX_LOG_BYTES: u64 = 2 * 1024 * 1024;
+const LOG_FILE_NAME: &str = "terai.log";
+static LOG_LOCK: Mutex<()> = Mutex::new(());
+
+fn logs_dir(app: &AppHandle) -> Option<PathBuf> {
+    app.path().app_data_dir().ok().map(|d| d.join("logs"))
+}
+
+fn log_file_path(app: &AppHandle) -> Option<PathBuf> {
+    logs_dir(app).map(|d| d.join(LOG_FILE_NAME))
+}
+
+fn utc_timestamp() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    let (h, mi, s) = (rem / 3600, (rem % 3600) / 60, rem % 60);
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = y + if m <= 2 { 1 } else { 0 };
+    format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}Z", y, m, d, h, mi, s)
+}
+
+fn scrub_secrets(input: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut redact_next = false;
+    for raw in input.split_whitespace() {
+        if redact_next {
+            out.push("[redacted]".to_string());
+            redact_next = false;
+            continue;
+        }
+        let token = raw.trim_matches(|c: char| matches!(c, '"' | '\'' | ',' | ';' | '(' | ')' | '[' | ']'));
+        let lower = token.to_ascii_lowercase();
+        if lower == "bearer" || lower.ends_with("bearer") {
+            out.push(raw.to_string());
+            redact_next = true;
+            continue;
+        }
+        if lower.starts_with("sk-")
+            || lower.starts_with("sk_")
+            || lower.starts_with("xai-")
+            || lower.starts_with("aiza")
+            || lower.starts_with("gsk_")
+            || lower.starts_with("ghp_")
+            || lower.starts_with("gho_")
+            || lower.starts_with("github_pat_")
+        {
+            out.push("[redacted]".to_string());
+            continue;
+        }
+        out.push(raw.to_string());
+    }
+    out.join(" ")
+}
+
+fn sanitize_log_message(message: &str) -> String {
+    let mut clean = scrub_secrets(message).replace(['\r', '\n'], " ");
+    if clean.chars().count() > 4000 {
+        clean = clean.chars().take(4000).collect::<String>() + "...";
+    }
+    clean
+}
+
+fn append_log(app: &AppHandle, level: &str, category: &str, message: &str) {
+    let Some(dir) = logs_dir(app) else { return };
+    let _ = fs::create_dir_all(&dir);
+    let path = dir.join(LOG_FILE_NAME);
+    let _guard = match LOG_LOCK.lock() {
+        Ok(g) => g,
+        Err(_) => return,
+    };
+    if let Ok(meta) = fs::metadata(&path) {
+        if meta.len() > MAX_LOG_BYTES {
+            let prev = dir.join("terai.prev.log");
+            let _ = fs::remove_file(&prev);
+            let _ = fs::rename(&path, &prev);
+        }
+    }
+    let line = format!(
+        "{} [{}] [{}] {}\n",
+        utc_timestamp(),
+        level.to_ascii_uppercase(),
+        category,
+        sanitize_log_message(message)
+    );
+    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = file.write_all(line.as_bytes());
+    }
+}
+
+fn log_info(app: &AppHandle, category: &str, message: &str) {
+    append_log(app, "INFO", category, message);
+}
+
+fn log_warn(app: &AppHandle, category: &str, message: &str) {
+    append_log(app, "WARN", category, message);
+}
+
+fn log_error(app: &AppHandle, category: &str, message: &str) {
+    append_log(app, "ERROR", category, message);
+}
+
+fn init_file_logging(app: &AppHandle) {
+    if let Some(dir) = logs_dir(app) {
+        let _ = fs::create_dir_all(&dir);
+    }
+    log_info(
+        app,
+        "app",
+        &format!(
+            "TerAI {} starting ({} {})",
+            app.package_info().version,
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        ),
+    );
+}
+
+#[derive(Serialize)]
+struct LogInfo {
+    path: String,
+    dir: String,
+    size: u64,
+}
+
+#[tauri::command]
+fn get_log_info(app: AppHandle) -> LogInfo {
+    let path = log_file_path(&app).unwrap_or_default();
+    let dir = logs_dir(&app).unwrap_or_default();
+    let size = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    LogInfo {
+        path: path.to_string_lossy().to_string(),
+        dir: dir.to_string_lossy().to_string(),
+        size,
+    }
+}
+
+#[derive(Deserialize)]
+struct FrontendLogEntry {
+    level: String,
+    message: String,
+}
+
+#[tauri::command]
+fn log_frontend(app: AppHandle, entries: Vec<FrontendLogEntry>) {
+    for entry in entries {
+        let level = match entry.level.to_ascii_uppercase().as_str() {
+            "ERROR" => "ERROR",
+            "WARN" | "WARNING" => "WARN",
+            "DEBUG" => "DEBUG",
+            _ => "INFO",
+        };
+        append_log(&app, level, "frontend", &entry.message);
+    }
+}
+
+#[tauri::command]
+fn read_recent_logs(app: AppHandle, max_bytes: Option<usize>) -> Result<String, String> {
+    let Some(path) = log_file_path(&app) else {
+        return Ok(String::new());
+    };
+    let limit = max_bytes.unwrap_or(48 * 1024).clamp(1024, 512 * 1024);
+    let bytes = match fs::read(&path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(String::new()),
+        Err(e) => return Err(format!("Could not read log file: {e}")),
+    };
+    let start = bytes.len().saturating_sub(limit);
+    let mut text = String::from_utf8_lossy(&bytes[start..]).to_string();
+    if start > 0 {
+        text = format!("... (showing last {} KB)\n{}", limit / 1024, text);
+    }
+    Ok(text)
+}
+
+#[tauri::command]
+fn open_logs_folder(app: AppHandle) -> Result<(), String> {
+    let Some(dir) = logs_dir(&app) else {
+        return Err("Log folder is unavailable.".to_string());
+    };
+    if let Err(e) = fs::create_dir_all(&dir) {
+        log_error(&app, "logs", &format!("create log dir failed: {e}"));
+        return Err(format!("Could not create log folder: {e}"));
+    }
+    #[cfg(windows)]
+    {
+        Command::new("explorer.exe")
+            .arg(&dir)
+            .spawn()
+            .map_err(|e| {
+                log_error(&app, "logs", &format!("open log folder failed: {e}"));
+                format!("Could not open log folder: {e}")
+            })?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = dir;
+        Err("Opening the log folder is only supported on Windows.".to_string())
+    }
+}
 
 #[cfg(windows)]
 struct JobHandle(windows_sys::Win32::Foundation::HANDLE);
@@ -462,7 +680,9 @@ fn start_pi(
     session_path: Option<String>,
 ) -> Result<(), String> {
     if !cwd.trim().is_empty() && !Path::new(&cwd).is_dir() {
-        return Err(format!("Workspace folder does not exist: {cwd}"));
+        let msg = format!("Workspace folder does not exist: {cwd}");
+        log_warn(&app, "pi", &msg);
+        return Err(msg);
     }
 
     // Invalidate this tab's old process before stopping it so its exit event is ignored.
@@ -474,16 +694,42 @@ fn start_pi(
     }
 
     let extension = ensure_bundled_extension(&app);
-    let (mut cmd, fallback) = build_pi_commands(&cwd, session_path.as_deref(), extension.as_deref())?;
+    if extension.is_none() {
+        log_warn(&app, "pi", "bundled rewind extension is unavailable");
+    }
+    let (mut cmd, fallback) = match build_pi_commands(&cwd, session_path.as_deref(), extension.as_deref()) {
+        Ok(v) => v,
+        Err(e) => {
+            log_error(&app, "pi", &format!("build pi command failed: {e}"));
+            return Err(e);
+        }
+    };
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(primary_err) => match fallback {
             Some(mut fb) => fb.spawn().map_err(|e| {
-                format!("Failed to start pi: {primary_err} (fallback `pi` also failed: {e})")
+                let msg = format!("Failed to start pi: {primary_err} (fallback `pi` also failed: {e})");
+                log_error(&app, "pi", &format!("tab={tab} {msg}"));
+                msg
             })?,
-            None => return Err(format!("Failed to start pi: {primary_err}")),
+            None => {
+                let msg = format!("Failed to start pi: {primary_err}");
+                log_error(&app, "pi", &format!("tab={tab} {msg}"));
+                return Err(msg);
+            }
         },
     };
+    log_info(
+        &app,
+        "pi",
+        &format!(
+            "started tab={} pid={} cwd={} session={}",
+            tab,
+            child.id(),
+            cwd,
+            session_path.as_deref().unwrap_or("(new)")
+        ),
+    );
 
     let stdin = match child.stdin.take() {
         Some(s) => s,
@@ -537,6 +783,11 @@ fn start_pi(
                             );
                         }
                         Err(e) => {
+                            log_error(
+                                &app_out,
+                                "pi",
+                                &format!("tab={} protocol parse error: {e}: {}", tab_out, truncate(line, 200)),
+                            );
                             let _ = app_out.emit(
                                 "pi://stderr",
                                 serde_json::json!({
@@ -551,6 +802,7 @@ fn start_pi(
             }
         }
         if is_active_generation(&tab_out, generation) {
+            log_warn(&app_out, "pi", &format!("tab={tab_out} process exited unexpectedly"));
             let _ = app_out.emit("pi://exit", serde_json::json!({ "tab": tab_out }));
         }
     });
@@ -564,6 +816,7 @@ fn start_pi(
             if line.trim().is_empty() {
                 continue;
             }
+            append_log(&app_err, "STDERR", &format!("pi:stderr:{tab_err}"), &line);
             let _ = app_err.emit(
                 "pi://stderr",
                 serde_json::json!({ "tab": tab_err, "line": truncate(&line, 1000) }),
@@ -584,7 +837,7 @@ fn start_pi(
 }
 
 #[tauri::command]
-fn send_pi(state: State<'_, PiState>, tab: String, command: Value) -> Result<(), String> {
+fn send_pi(app: AppHandle, state: State<'_, PiState>, tab: String, command: Value) -> Result<(), String> {
     let mut line = serde_json::to_string(&command).map_err(|e| e.to_string())?;
     line.push('\n');
     // Clone the stdin handle and release the process-state lock before writing,
@@ -593,19 +846,29 @@ fn send_pi(state: State<'_, PiState>, tab: String, command: Value) -> Result<(),
         let guard = state.procs.lock().map_err(|_| "state lock poisoned")?;
         guard
             .get(&tab)
-            .ok_or("pi is not running")?
+            .ok_or_else(|| {
+                let msg = "pi is not running";
+                log_error(&app, "pi", &format!("send tab={tab}: {msg}"));
+                msg
+            })?
             .stdin
             .clone()
     };
     let mut s = stdin.lock().map_err(|_| "stdin lock poisoned")?;
-    s.write_all(line.as_bytes())
-        .map_err(|e| format!("write failed: {e}"))?;
-    s.flush().map_err(|e| format!("flush failed: {e}"))?;
+    if let Err(e) = s.write_all(line.as_bytes()) {
+        log_error(&app, "pi", &format!("send tab={tab} write failed: {e}"));
+        return Err(format!("write failed: {e}"));
+    }
+    if let Err(e) = s.flush() {
+        log_error(&app, "pi", &format!("send tab={tab} flush failed: {e}"));
+        return Err(format!("flush failed: {e}"));
+    }
     Ok(())
 }
 
 #[tauri::command]
-fn stop_pi(state: State<'_, PiState>, tab: String) -> Result<(), String> {
+fn stop_pi(app: AppHandle, state: State<'_, PiState>, tab: String) -> Result<(), String> {
+    log_info(&app, "pi", &format!("stop requested tab={tab}"));
     clear_generation(&tab);
     kill_tab(&state, &tab);
     Ok(())
@@ -1115,6 +1378,112 @@ fn clipboard_drop_paths() -> Vec<String> {
     Vec::new()
 }
 
+/// Read Unicode text currently on the Windows clipboard (for context-menu Paste).
+#[cfg(windows)]
+fn clipboard_text() -> Option<String> {
+    use windows_sys::Win32::System::DataExchange::{
+        CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
+    };
+    use windows_sys::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+    const CF_UNICODETEXT: u32 = 13;
+    unsafe {
+        if IsClipboardFormatAvailable(CF_UNICODETEXT) == 0 {
+            return None;
+        }
+        for _ in 0..6 {
+            if OpenClipboard(std::ptr::null_mut()) == 0 {
+                std::thread::sleep(std::time::Duration::from_millis(15));
+                continue;
+            }
+            let handle = GetClipboardData(CF_UNICODETEXT);
+            let mut text = None;
+            if !handle.is_null() {
+                let ptr = GlobalLock(handle);
+                if !ptr.is_null() {
+                    let wide = ptr as *const u16;
+                    let mut len = 0usize;
+                    while *wide.add(len) != 0 && len < 50_000_000 {
+                        len += 1;
+                    }
+                    text = Some(String::from_utf16_lossy(std::slice::from_raw_parts(wide, len)));
+                    GlobalUnlock(handle);
+                }
+            }
+            CloseClipboard();
+            return text;
+        }
+        None
+    }
+}
+
+#[cfg(not(windows))]
+fn clipboard_text() -> Option<String> {
+    None
+}
+
+#[tauri::command]
+fn read_clipboard_text() -> Option<String> {
+    clipboard_text()
+}
+
+#[cfg(windows)]
+fn set_clipboard_text(text: &str) -> Result<(), String> {
+    use windows_sys::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    };
+    use windows_sys::Win32::Foundation::GlobalFree;
+    use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+    const CF_UNICODETEXT: u32 = 13;
+    let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let bytes = wide.len() * 2;
+    unsafe {
+        let mut opened = false;
+        for _ in 0..6 {
+            if OpenClipboard(std::ptr::null_mut()) != 0 {
+                opened = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        if !opened {
+            return Err("Could not open the clipboard.".to_string());
+        }
+        let result = (|| -> Result<(), String> {
+            if EmptyClipboard() == 0 {
+                return Err("Could not clear the clipboard.".to_string());
+            }
+            let hmem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+            if hmem.is_null() {
+                return Err("Could not allocate clipboard memory.".to_string());
+            }
+            let ptr = GlobalLock(hmem);
+            if ptr.is_null() {
+                GlobalFree(hmem);
+                return Err("Could not lock clipboard memory.".to_string());
+            }
+            std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr as *mut u16, wide.len());
+            GlobalUnlock(hmem);
+            if SetClipboardData(CF_UNICODETEXT, hmem).is_null() {
+                GlobalFree(hmem);
+                return Err("Could not write to the clipboard.".to_string());
+            }
+            Ok(())
+        })();
+        CloseClipboard();
+        result
+    }
+}
+
+#[cfg(not(windows))]
+fn set_clipboard_text(_text: &str) -> Result<(), String> {
+    Err("Native clipboard writing is only supported on Windows.".to_string())
+}
+
+#[tauri::command]
+fn write_clipboard_text(text: String) -> Result<(), String> {
+    set_clipboard_text(&text)
+}
+
 /// List files/folders currently on the clipboard as an Explorer-style file drop.
 #[tauri::command]
 fn list_clipboard_files() -> Vec<ClipboardFile> {
@@ -1323,8 +1692,24 @@ fn build_updater(
 
 #[tauri::command]
 async fn check_update(app: AppHandle, endpoint: Option<String>) -> Result<Option<UpdateInfo>, String> {
-    let updater = build_updater(&app, endpoint.as_deref())?;
-    let update = updater.check().await.map_err(friendly_update_error)?;
+    let updater = match build_updater(&app, endpoint.as_deref()) {
+        Ok(u) => u,
+        Err(e) => {
+            log_warn(&app, "updater", &format!("check failed: {e}"));
+            return Err(e);
+        }
+    };
+    let update = match updater.check().await {
+        Ok(u) => u,
+        Err(e) => {
+            let msg = friendly_update_error(e);
+            log_warn(&app, "updater", &format!("check failed: {msg}"));
+            return Err(msg);
+        }
+    };
+    if let Some(u) = &update {
+        log_info(&app, "updater", &format!("update available: {}", u.version));
+    }
     Ok(update.map(|u| UpdateInfo {
         version: u.version.clone(),
         current_version: u.current_version.clone(),
@@ -1339,21 +1724,35 @@ async fn install_update(
     endpoint: Option<String>,
     version: String,
 ) -> Result<(), String> {
+    log_info(&app, "updater", &format!("installing update {version}"));
     let updater = build_updater(&app, endpoint.as_deref())?;
-    let update = updater
-        .check()
-        .await
-        .map_err(friendly_update_error)?
-        .ok_or_else(|| "No update is available anymore. Check again.".to_string())?;
+    let update = match updater.check().await {
+        Ok(u) => u,
+        Err(e) => {
+            let msg = friendly_update_error(e);
+            log_error(&app, "updater", &format!("install check failed: {msg}"));
+            return Err(msg);
+        }
+    };
+    let update = match update {
+        Some(u) => u,
+        None => {
+            let msg = "No update is available anymore. Check again.".to_string();
+            log_warn(&app, "updater", &msg);
+            return Err(msg);
+        }
+    };
     if update.version != version {
-        return Err(format!(
+        let msg = format!(
             "The update changed on the server (expected {version}, found {}). Check again.",
             update.version
-        ));
+        );
+        log_warn(&app, "updater", &msg);
+        return Err(msg);
     }
     let app_progress = app.clone();
     let app_finish = app.clone();
-    update
+    if let Err(e) = update
         .download_and_install(
             move |chunk_len, total| {
                 let _ = app_progress.emit(
@@ -1366,7 +1765,12 @@ async fn install_update(
             },
         )
         .await
-        .map_err(|e| format!("Update failed: {e}"))?;
+    {
+        let msg = format!("Update failed: {e}");
+        log_error(&app, "updater", &msg);
+        return Err(msg);
+    }
+    log_info(&app, "updater", &format!("update {version} downloaded and launched"));
     Ok(())
 }
 
@@ -1420,15 +1824,22 @@ pub fn run() {
             save_attachment,
             save_attachment_from_path,
             list_clipboard_files,
+            read_clipboard_text,
+            write_clipboard_text,
             remove_attachment,
             open_url,
             open_pi_login,
             check_update,
             install_update,
             get_app_version,
-            set_window_glass
+            set_window_glass,
+            get_log_info,
+            log_frontend,
+            read_recent_logs,
+            open_logs_folder
         ])
         .setup(|app| {
+            init_file_logging(app.handle());
             restore_window_state(app.handle());
             if let Some(win) = app.get_webview_window("main") {
                 harden_webview(&win);
@@ -1445,6 +1856,7 @@ pub fn run() {
 
     app.run(|app_handle, event| {
         if let tauri::RunEvent::Exit = event {
+            log_info(app_handle, "app", "exiting");
             if let Some(state) = app_handle.try_state::<PiState>() {
                 kill_all(&state);
             }

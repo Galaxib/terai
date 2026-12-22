@@ -63,6 +63,7 @@ a:focus-visible {
 
 ::selection {
   background: var(--selection);
+  color: var(--text-strong);
 }
 
 *::-webkit-scrollbar {
@@ -102,6 +103,7 @@ a:focus-visible {
 
 .md {
   user-select: text;
+  cursor: text;
   overflow-wrap: break-word;
   word-break: normal;
   font-size: 15px;

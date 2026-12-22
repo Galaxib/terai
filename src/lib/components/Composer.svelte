@@ -1,7 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import { fade, fly, scale } from 'svelte/transition';
-  import { Send, Square, Plus, X, FileText, Reply, Clock } from '@lucide/svelte';
+  import { Send, Square, Plus, X, FileText, Clock } from '@lucide/svelte';
   import { app } from '../state.svelte';
   import { sendMessage, abortRun, runBuiltin, fileSizeLabel } from '../session';
   import { buildPalette, type PaletteOption } from '../commands';
@@ -484,16 +484,6 @@
   {/if}
 
   <div class="composer-card" class:streaming={app.isStreaming}>
-    {#if app.replyTo}
-      <div class="reply-bar" transition:fly={{ y: 5, duration: 150 }}>
-        <Reply size={13} />
-        <span class="reply-text">Replying to <b>{app.replyTo.author}</b>: {app.replyTo.text}</span>
-        <button class="reply-close" onclick={() => (app.replyTo = null)} title="Cancel reply" aria-label="Cancel reply">
-          <X size={13} />
-        </button>
-      </div>
-    {/if}
-
     {#if attachments.length}
       <div class="attach-strip">
         {#each attachments as a (a.id)}
@@ -704,44 +694,6 @@
   .composer-card:focus-within {
     border-color: var(--border-focus);
     box-shadow: 0 0 0 3px color-mix(in srgb, var(--text-strong) 4%, transparent);
-  }
-
-  .reply-bar {
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    font-size: 12px;
-    color: var(--text-3);
-    padding: 2px 4px 6px 4px;
-    border-bottom: 1px solid var(--border-soft);
-    margin-bottom: 4px;
-  }
-  .reply-text {
-    flex: 1;
-    min-width: 0;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .reply-text b {
-    color: var(--text);
-    font-weight: 650;
-  }
-  .reply-close {
-    width: 22px;
-    height: 22px;
-    display: grid;
-    place-items: center;
-    border-radius: 5px;
-    color: var(--text-4);
-    flex: none;
-    transition:
-      background-color 0.14s var(--ease),
-      color 0.14s var(--ease);
-  }
-  .reply-close:hover {
-    background: var(--bg-active);
-    color: var(--text-strong);
   }
 
   .attach-strip {

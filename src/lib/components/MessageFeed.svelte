@@ -321,6 +321,7 @@
     flex: 1;
     min-width: 0;
     overflow-y: auto;
+    user-select: text;
     overflow-x: hidden;
     padding: 6px 0 16px;
     scrollbar-gutter: stable;

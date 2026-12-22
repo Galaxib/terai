@@ -53,8 +53,9 @@ The in-app updater uses Tauri's signed updater with the NSIS installer itself as
 
 ## How it works
 
-- `src-tauri/src/lib.rs` — Rust shell: spawns one `pi --mode rpc` process per tab in the chosen workspace folder, pipes JSONL over stdin/stdout to the frontend as Tauri events tagged with the tab id, lists/deletes pi session files, runs the signed updater checks/installs, opens the sign-in helper console, remembers window bounds, and hardens the WebView2 context menus/shortcuts. Child processes are attached to a kill-on-close Job Object.
+- `src-tauri/src/lib.rs` — Rust shell: spawns one `pi --mode rpc` process per tab in the chosen workspace folder, pipes JSONL over stdin/stdout to the frontend as Tauri events tagged with the tab id, lists/deletes pi session files, runs the signed updater checks/installs, opens the sign-in helper console, remembers window bounds, and hardens the WebView2 context menus/shortcuts. Child processes are attached to a kill-on-close Job Object. Also appends persistent logs to `%APPDATA%\com.terai.app\logs\terai.log` (startup/shutdown, pi lifecycle and stderr, updater events, frontend errors via `log_frontend`; rotated to `terai.prev.log` at 2 MB, secret tokens redacted).
 - `src/lib/pi.ts` — RPC client (per-tab request correlation, timeouts, events).
+- `src/lib/logger.ts` — frontend logging: captures `window` errors, unhandled rejections, `console.error`, and error notes, batching them to the Rust log.
 - `src/lib/session.ts` — app actions: startup, tab state snapshots, streaming event handling (messages, thinking, tool calls, compaction, retries), built-in slash commands, settings, sessions, workspace switching.
 - `src/lib/feed.ts` — turns pi messages + streaming draft + tool execution state into renderable rows.
 - `src/lib/components/*.svelte` — UI: sidebar, tab bar, header + usage tube, feed, message rows, tool cards, thinking blocks, composer + `/` palette, settings, modals, lightbox, update banner, toasts.

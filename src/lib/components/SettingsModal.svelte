@@ -10,13 +10,47 @@
   import { fileToProfileSource } from '../images';
   import { themesByMode, themeById, type ThemeMode } from '../themeMeta';
   import { updater } from '../updater.svelte';
-  import { openUrl } from '../pi';
+  import { openUrl, getLogInfo, readRecentLogs, openLogsFolder, type LogInfo } from '../pi';
+  import { copyText } from '../clipboard';
 
   const THEME_MODES: ThemeMode[] = ['dark', 'light'];
 
   onMount(() => {
     void updater.checkVersion();
+    void refreshLogInfo();
   });
+
+  let logInfo = $state<LogInfo | null>(null);
+
+  async function refreshLogInfo() {
+    try {
+      logInfo = await getLogInfo();
+    } catch {
+      /* ignore */
+    }
+  }
+
+  async function copyRecentLogs() {
+    try {
+      const text = await readRecentLogs(65536);
+      if (!text.trim()) {
+        app.toast('No logs yet');
+        return;
+      }
+      const ok = await copyText(text);
+      app.toast(ok ? 'Recent logs copied' : 'Could not copy logs');
+    } catch {
+      app.toast('Could not read logs');
+    }
+  }
+
+  async function openLogFolder() {
+    try {
+      await openLogsFolder();
+    } catch {
+      app.toast('Could not open logs folder');
+    }
+  }
 
   async function openRelease() {
     if (!updater.githubUrl) return;
@@ -305,6 +339,15 @@
           <button type="button" class="btn ghost small" onclick={() => void refreshConnection()}>Reconnect</button>
         </div>
         <div class="set-hint">Sign in with a browser or API key. The helper verifies API keys with the provider before finishing; use Reconnect after changing credentials.</div>
+      </div>
+
+      <div class="set-section">
+        <div class="sec-label">Logs &amp; diagnostics</div>
+        <div class="acct-actions">
+          <button type="button" class="btn ghost small" onclick={() => void copyRecentLogs()}>Copy recent logs</button>
+          <button type="button" class="btn ghost small" onclick={() => void openLogFolder()}>Open logs folder</button>
+        </div>
+        <div class="set-hint">Logs record app errors, pi stderr, and process/update events — not prompts, attachments, or API keys.{#if logInfo?.path}<br /><code class="log-path">{logInfo.path}</code>{/if}</div>
       </div>
 
       <div class="set-section">
@@ -641,6 +684,15 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
+  }
+  .log-path {
+    display: inline-block;
+    margin-top: 3px;
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--text-4);
+    word-break: break-all;
+    user-select: text;
   }
   .update-actions {
     flex: none;

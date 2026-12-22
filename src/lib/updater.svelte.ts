@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { relaunch } from '@tauri-apps/plugin-process';
 import { getAppVersion } from './pi';
+import { logError, logInfo, logWarn } from './logger';
 
 export interface AvailableUpdate {
   version: string;
@@ -162,6 +163,7 @@ class UpdaterState {
       this.githubCheckedAt = Date.now();
     } catch (e) {
       const raw = this.formatError(e);
+      logWarn('updater', `GitHub version check failed: ${raw}`);
       this.githubError = /failed to fetch|networkerror|load failed/i.test(raw)
         ? 'Could not reach GitHub. Check your internet connection.'
         : raw;
@@ -204,8 +206,10 @@ class UpdaterState {
       } else if (manual) {
         this.status = 'error';
         this.error = msg;
+        logError('updater', msg, 'update check failed');
       } else {
         this.status = 'idle';
+        logWarn('updater', `background update check failed: ${msg}`);
       }
     }
   }
@@ -223,6 +227,7 @@ class UpdaterState {
     this.total = null;
     try {
       await invoke('install_update', { endpoint: this.endpointArg(), version: av.version });
+      logInfo('updater', `update ${av.version} installed`);
       // On Windows the updater exits and the installer restarts TerAI; on other
       // platforms relaunch explicitly.
       this.status = 'installing';
@@ -234,6 +239,7 @@ class UpdaterState {
     } catch (e) {
       this.status = 'error';
       this.error = this.formatError(e);
+      logError('updater', this.error, `install update ${av.version} failed`);
     }
   }
 }

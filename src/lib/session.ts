@@ -3,6 +3,7 @@ import { app } from './state.svelte';
 import * as pi from './pi';
 import { BUILTINS } from './commands';
 import { copyText } from './clipboard';
+import { logError, logInfo } from './logger';
 import { DEFAULT_THEME, THEMES, themeById } from './themeMeta';
 import type {
   AssistantMessage,
@@ -64,7 +65,7 @@ const TAB_FIELDS = [
   'connected', 'connecting', 'connectionError', 'stderrLines', 'model', 'models', 'thinkingLevel',
   'thinkingLevels', 'sessionId', 'sessionFile', 'sessionName', 'isStreaming', 'isCompacting',
   'messagesHidden', 'queue', 'retryNote', 'messages', 'draft', 'toolExec', 'notes', 'commands', 'stats',
-  'pendingUI', 'replyTo', 'composerText', 'loadedAt', 'scrollRev', 'pinBottomRev', 'cwd',
+  'pendingUI', 'composerText', 'loadedAt', 'scrollRev', 'pinBottomRev', 'cwd',
   'draftToolArgs', 'sessionEpoch', 'statsSeq', 'levelsSeq',
 ] as const;
 const snapshots = new Map<string, TabSnapshot>();
@@ -105,7 +106,6 @@ function defaultSnapshot(): TabSnapshot {
     commands: [],
     stats: null,
     pendingUI: [],
-    replyTo: null,
     composerText: '',
     loadedAt: 0,
     scrollRev: 0,
@@ -245,6 +245,7 @@ export async function createNewTab(
   try {
     await pi.startPi(id, cwd, opts.sessionPath ?? null);
   } catch (e) {
+    logError('pi', e, `start failed tab=${id}`);
     withTab(id, () => {
       app.connecting = false;
       app.connected = false;
@@ -378,6 +379,7 @@ export function closeTextPrompt() {
 export async function initApp() {
   if (initialized) return;
   initialized = true;
+  logInfo('app', 'initApp started');
 
   hydrateLocalState();
   await pi.wireEvents();
@@ -420,6 +422,7 @@ export async function startFresh(tabOverride?: string): Promise<boolean> {
   try {
     await pi.startPi(tab, app.workspace, null);
   } catch (e) {
+    logError('pi', e, `startFresh failed tab=${tab}`);
     withTab(tab, () => {
       app.connecting = false;
       app.connectionError = 'Could not start pi: ' + errMessage(e);
@@ -446,6 +449,7 @@ export async function reconnect() {
   try {
     await pi.startPi(tab, app.workspace, sessionPath);
   } catch (e) {
+    logError('pi', e, `reconnect failed tab=${tab}`);
     withTab(tab, () => {
       app.connecting = false;
       app.connectionError = 'Could not start pi: ' + errMessage(e);
@@ -647,7 +651,6 @@ export async function reloadSessionFor(tab: string): Promise<void> {
     app.notes = [];
     app.queue = { steering: [], followUp: [] };
     app.retryNote = null;
-    app.replyTo = null;
     app.messagesHidden = false;
     app.pendingUI = [];
     app.stats = null;
@@ -681,6 +684,7 @@ export async function reloadSessionFor(tab: string): Promise<void> {
     if (stale) return;
     await refreshSessions();
   } catch (e) {
+    logError('session', e, `reload failed tab=${tab}`);
     withTab(tab, () => {
       if (epoch !== app.sessionEpoch) return;
       app.connected = false;
@@ -715,6 +719,7 @@ function handleExit() {
   app.toolExec = {};
   const tail = app.stderrLines.slice(-2).join(' · ');
   app.connectionError = tail ? `The pi process stopped unexpectedly: ${tail}` : 'The pi process stopped unexpectedly.';
+  logError('pi', tail || 'process exited', 'pi process stopped unexpectedly');
 }
 
 /* ------------------------------------------------------------------ */
@@ -781,6 +786,13 @@ function handleMessageEnd(msg: any) {
   if (msg.role === 'system') return;
 
   if (msg.role === 'assistant') {
+    if (msg.stopReason === 'error') {
+      logError(
+        'assistant',
+        msg.errorMessage || 'assistant request failed',
+        `provider=${msg.provider ?? '?'} model=${msg.model ?? '?'}`,
+      );
+    }
     app.draft = null;
     app.draftToolArgs = {};
     pushMessage(msg);
@@ -1038,11 +1050,6 @@ export async function sendMessage(
     const block = `[Attached files — saved on disk; use your tools to read them if relevant:\n${lines.join('\n')}]`;
     message = message ? `${block}\n\n${message}` : block;
   }
-  const pendingReply = app.replyTo;
-  if (pendingReply) {
-    const quote = pendingReply.text.replace(/\s+/g, ' ').trim().slice(0, 140);
-    message = `> ${pendingReply.author}: ${quote}\n\n${message}`;
-  }
   if (!message && images.length === 0) return false;
 
   // sending always reveals the feed so the user sees their message and the reply
@@ -1056,7 +1063,6 @@ export async function sendMessage(
 
   try {
     const res = await pi.rpc<{ disposition?: string }>(cmd);
-    if (pendingReply && app.replyTo === pendingReply) app.replyTo = null;
     // Optimistically mark streaming so session actions cannot race before agent_start.
     if (res?.disposition !== 'handled') app.isStreaming = true;
   } catch (e) {
@@ -1452,6 +1458,89 @@ async function getRewindMessages(tab: string): Promise<{ entryId: string; text: 
 function noteForTab(tab: string, text: string, tone: 'normal' | 'error' = 'normal') {
   if (!snapshots.has(tab)) return;
   withTab(tab, () => app.addNote({ text, tone }));
+}
+
+function userMessageText(msg: any): string {
+  const content = msg?.content;
+  if (typeof content === 'string') return content.trim();
+  if (!Array.isArray(content)) return '';
+  return content
+    .filter((p: any) => p && p.type === 'text' && typeof p.text === 'string')
+    .map((p: any) => p.text)
+    .join('\n')
+    .trim();
+}
+
+/** Rewind to before the user message at (or immediately before) a feed message index. */
+export async function rewindToMessageAt(messageIndex: number) {
+  if (!hasRewindBridge()) {
+    app.addNote({ text: 'Rewind is unavailable — the bundled rewind extension did not load.', tone: 'error' });
+    return;
+  }
+  if (app.isStreaming) {
+    app.toast('Stop the reply before rewinding');
+    return;
+  }
+  if (app.isCompacting) {
+    app.addNote({ text: 'Wait for compaction to finish before rewinding.' });
+    return;
+  }
+  const tab = curTabId();
+  const list = withTab(tab, () => app.messages);
+  let target: any = null;
+  for (let i = Math.min(Math.max(0, messageIndex), list.length - 1); i >= 0; i--) {
+    if (list[i]?.role === 'user') {
+      target = list[i];
+      break;
+    }
+  }
+  if (!target) {
+    app.addNote({ text: 'There is no user message to rewind to yet.' });
+    return;
+  }
+  const targetTs = typeof target.timestamp === 'number' ? target.timestamp : 0;
+  const targetText = userMessageText(target);
+  try {
+    const res = await pi.rpc<{ tree?: any[]; leafId?: string | null }>({ type: 'get_tree' }, tab);
+    if (curTabId() !== tab) return;
+    const byId = new Map<string, any>();
+    const walk = (nodes: any[]) => {
+      for (const node of nodes ?? []) {
+        const entry = node?.entry;
+        if (entry?.id) byId.set(entry.id, entry);
+        if (Array.isArray(node?.children)) walk(node.children);
+      }
+    };
+    walk(res?.tree ?? []);
+    const chain: any[] = [];
+    const seen = new Set<string>();
+    let cur: string | null | undefined = res?.leafId ?? null;
+    while (cur && byId.has(cur) && !seen.has(cur)) {
+      seen.add(cur);
+      const entry = byId.get(cur);
+      chain.push(entry);
+      cur = entry.parentId ?? null;
+    }
+    const pool = chain.length ? chain : [...byId.values()];
+    const userEntries = pool.filter((e) => e?.type === 'message' && e?.message?.role === 'user');
+    let match = targetTs
+      ? userEntries.find((e) => {
+          const ts =
+            typeof e.message?.timestamp === 'number' ? e.message.timestamp : Date.parse(String(e.timestamp ?? ''));
+          return ts === targetTs;
+        })
+      : undefined;
+    if (!match && targetText) {
+      match = userEntries.find((e) => userTextFromTreeEntry(e) === targetText);
+    }
+    if (!match?.id) {
+      app.addNote({ text: 'Could not locate that message in the conversation tree to rewind to.' });
+      return;
+    }
+    await rewindToEntry(String(match.id));
+  } catch (e) {
+    noteForTab(tab, `Could not rewind to this message: ${errMessage(e)}`, 'error');
+  }
 }
 
 export async function openRewindPicker() {

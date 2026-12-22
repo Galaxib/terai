@@ -14,6 +14,7 @@ import type {
   TabMeta,
   ToolExecState,
 } from './types';
+import { logError } from './logger';
 
 export interface ToolToast {
   id: number;
@@ -91,7 +92,6 @@ class AppState {
   pendingUI = $state<ExtensionUIRequest[]>([]);
   lightbox = $state.raw<{ src: string; alt?: string } | null>(null);
   toasts = $state<ToolToast[]>([]);
-  replyTo = $state.raw<{ author: string; text: string } | null>(null);
 
   // composer
   composerText = $state('');
@@ -152,6 +152,7 @@ class AppState {
   }
 
   addNote(note: { text: string; title?: string; detail?: string; tone?: 'normal' | 'error'; ts?: number }) {
+    if (note.tone === 'error') logError('note', note.detail || note.text);
     const item: FeedNote = {
       id: this.noteSeq++,
       ts: note.ts ?? Date.now(),

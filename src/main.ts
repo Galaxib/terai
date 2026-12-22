@@ -3,6 +3,9 @@ import './themes.css';
 import './app.css';
 import App from './App.svelte';
 import { hydrateLocalState } from './lib/session';
+import { installErrorLogging, logInfo } from './lib/logger';
+
+installErrorLogging();
 
 const target = document.getElementById('app');
 if (!target) throw new Error('Missing #app root');
@@ -12,5 +15,6 @@ if (!target) throw new Error('Missing #app root');
 hydrateLocalState();
 
 const app = mount(App, { target });
+logInfo('app', 'UI mounted');
 
 export default app;

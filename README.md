@@ -19,6 +19,7 @@ The fun bits I've tinkered with so far:
 - **Hide messages** — slide the current conversation out to the left when you want a quiet screen
 - **Installer + sign-in helper** — a self-contained installer that sets up TerAI and (if missing) pi + Node, then offers to sign in with your account or an API key; API keys are checked against the provider before setup reports success
 - **Signed auto-updater** — optional in-app updates from a signed feed
+- **Diagnostic logs** — Settings → Logs & diagnostics records app errors, pi stderr, and process/update events to `%APPDATA%\com.terai.app\logs\terai.log` (rotated at 2 MB, secrets redacted; no prompts or attachments), with **Copy recent logs** and **Open logs folder**
 
 ## Getting it
 

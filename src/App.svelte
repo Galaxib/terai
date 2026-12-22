@@ -19,6 +19,7 @@
   import { initApp } from './lib/session';
   import { updater } from './lib/updater.svelte';
   import { copyText } from './lib/clipboard';
+  import { readClipboardText } from './lib/pi';
   import { themeById } from './lib/themeMeta';
   import type { CtxMenuItem } from './lib/types';
 
@@ -67,16 +68,67 @@
   }
 
   async function pasteInto(el: HTMLTextAreaElement | HTMLInputElement) {
+    let text: string | null = null;
     try {
-      const text = await navigator.clipboard.readText();
-      el.focus();
-      const start = el.selectionStart ?? el.value.length;
-      const end = el.selectionEnd ?? el.value.length;
-      el.setRangeText(text, start, end, 'end');
-      el.dispatchEvent(new Event('input', { bubbles: true }));
+      text = await readClipboardText();
     } catch {
-      app.toast('Clipboard paste is unavailable — press Ctrl+V instead');
+      /* fall back to the web clipboard API */
     }
+    if (text === null) {
+      try {
+        text = await navigator.clipboard.readText();
+      } catch {
+        app.toast('Clipboard paste is unavailable — press Ctrl+V instead');
+        return;
+      }
+    }
+    if (!text) return;
+    el.focus();
+    const start = el.selectionStart ?? el.value.length;
+    const end = el.selectionEnd ?? el.value.length;
+    el.setRangeText(text, start, end, 'end');
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+
+  function messageTextRoots(msgEl: Element): HTMLElement[] {
+    const selectors = [
+      '.msg-text.plain',
+      '.assistant-text',
+      '.thinking-body',
+      '.msg-error',
+      '.msg-muted',
+      '.tool-pre',
+      '.tool-wait',
+    ];
+    const roots: HTMLElement[] = [];
+    for (const sel of selectors) {
+      for (const el of Array.from(msgEl.querySelectorAll<HTMLElement>(sel))) {
+        if (roots.some((r) => r === el || r.contains(el) || el.contains(r))) continue;
+        if ((el.textContent || '').trim()) roots.push(el);
+      }
+    }
+    return roots;
+  }
+
+  function messageCopyText(msgEl: Element): string {
+    return messageTextRoots(msgEl)
+      .map((el) => (el.innerText || el.textContent || '').trim())
+      .filter(Boolean)
+      .join('\n\n');
+  }
+
+  function selectMessageText(msgEl: Element): boolean {
+    const roots = messageTextRoots(msgEl);
+    if (!roots.length) return false;
+    const visible = roots.find((el) => el.getClientRects().length > 0 && window.getComputedStyle(el).visibility !== 'hidden');
+    const target = visible ?? roots[0];
+    const range = document.createRange();
+    range.selectNodeContents(target);
+    const sel = window.getSelection();
+    if (!sel) return false;
+    sel.removeAllRanges();
+    sel.addRange(range);
+    return true;
   }
 
   function onWindowContextMenu(e: MouseEvent) {
@@ -144,25 +196,47 @@
       return;
     }
 
-    // Non-editable content: offer Copy when the user has selected some text.
+    // Non-editable content: selection copy + convenient message copy/select.
     const selected = window.getSelection()?.toString() ?? '';
-    if (selected.trim().length > 0) {
-      textMenu = {
-        x: e.clientX,
-        y: e.clientY,
-        items: [
-          {
-            id: 'copy',
-            label: 'Copy',
-            icon: 'copy',
-            onSelect: () => {
-              void copyText(selected).then((ok) => {
-                if (!ok) app.toast('Could not copy to the clipboard');
-              });
-            },
-          },
-        ],
-      };
+    const selectedText = selected.trim();
+    const msgEl = target.closest('.msg') as HTMLElement | null;
+    const items: CtxMenuItem[] = [];
+    if (selectedText.length > 0) {
+      items.push({
+        id: 'copy',
+        label: msgEl ? 'Copy selection' : 'Copy',
+        icon: 'copy',
+        onSelect: () => {
+          void copyText(selected).then((ok) => {
+            if (!ok) app.toast('Could not copy to the clipboard');
+          });
+        },
+      });
+    }
+    if (msgEl && !target.closest('.msg-actions')) {
+      const copyMsg = messageCopyText(msgEl);
+      items.push({
+        id: 'copy-message',
+        label: 'Copy message',
+        icon: 'copy',
+        disabled: !copyMsg,
+        dividerBefore: items.length > 0,
+        onSelect: () => {
+          void copyText(copyMsg).then((ok) => app.toast(ok ? 'Copied message' : 'Could not copy to the clipboard'));
+        },
+      });
+      items.push({
+        id: 'select-message',
+        label: 'Select message text',
+        icon: 'select-all',
+        disabled: !copyMsg,
+        onSelect: () => {
+          if (!selectMessageText(msgEl)) app.toast('Nothing to select');
+        },
+      });
+    }
+    if (items.length > 0) {
+      textMenu = { x: e.clientX, y: e.clientY, items };
     }
   }
 </script>

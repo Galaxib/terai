@@ -181,6 +181,28 @@ export function listClipboardFiles(): Promise<ClipboardFileInfo[]> {
   return invoke<ClipboardFileInfo[]>('list_clipboard_files');
 }
 
+export function readClipboardText(): Promise<string | null> {
+  return invoke<string | null>('read_clipboard_text');
+}
+
 export function removeAttachment(path: string): Promise<void> {
   return invoke('remove_attachment', { path });
+}
+
+export interface LogInfo {
+  path: string;
+  dir: string;
+  size: number;
+}
+
+export function getLogInfo(): Promise<LogInfo> {
+  return invoke<LogInfo>('get_log_info');
+}
+
+export function readRecentLogs(maxBytes?: number): Promise<string> {
+  return invoke<string>('read_recent_logs', { maxBytes: maxBytes ?? null });
+}
+
+export function openLogsFolder(): Promise<void> {
+  return invoke('open_logs_folder');
 }
