@@ -3,8 +3,9 @@
 // restore both the conversation position and the matching workspace snapshot.
 
 import { getAgentDir, type ExtensionAPI, type SessionEntry } from "@earendil-works/pi-coding-agent";
+import { createHash } from "node:crypto";
 import { execFile, execFileSync } from "node:child_process";
-import { cp, lstat, mkdir, readFile, readlink, rename, rm, rmdir, writeFile } from "node:fs/promises";
+import { copyFile, cp, lstat, mkdir, readFile, readdir, readlink, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 
@@ -67,7 +68,7 @@ const MESSAGES: Record<Locale, Messages> = {
     restoredChanges: (count) => `Restored ${count} file change${count === 1 ? "" : "s"}`,
     restoreFailed: (error) => `Workspace restore failed; conversation was not changed: ${error}`,
     snapshotsUnavailable:
-      "Workspace snapshots are unavailable — make sure Git is installed and restart TerAI.",
+      "Workspace snapshots are unavailable — restart TerAI. If this keeps happening, make sure TerAI can write to your user profile folder.",
     statusDescription: "Show Rewind restore points and latest restore status",
     notReady: "Rewind is not ready",
     undoAvailable: "available",
@@ -98,7 +99,7 @@ const MESSAGES: Record<Locale, Messages> = {
     restoreCodeOnly: "仅恢复代码（对话保持不变）",
     restoredChanges: (count) => `已恢复 ${count} 个文件变更`,
     restoreFailed: (error) => `代码恢复失败，对话未切换：${error}`,
-    snapshotsUnavailable: "工作区快照不可用——请确认已安装 Git 并重启 TerAI。",
+    snapshotsUnavailable: "工作区快照不可用——请重启 TerAI；如果仍然失败，请确认 TerAI 可以写入你的用户配置文件夹。",
     statusDescription: "查看 Rewind 历史恢复点和最近恢复状态",
     notReady: "Rewind 尚未就绪",
     undoAvailable: "可撤销",
@@ -206,6 +207,37 @@ interface GitResult {
   stderr: string;
 }
 
+const LOCAL_STORE_VERSION = 1;
+const LOCAL_EXCLUDED_DIR_NAMES = new Set([
+  ".git",
+  ".jj",
+  ".svn",
+  ".hg",
+  "node_modules",
+  "DerivedData",
+  ".build",
+  "Pods",
+  "xcuserdata",
+]);
+
+interface LocalFileEntry {
+  type: "file";
+  hash: string;
+  size: number;
+}
+
+interface LocalLinkEntry {
+  type: "link";
+  target: string;
+}
+
+type LocalEntry = LocalFileEntry | LocalLinkEntry;
+
+interface LocalSnapshot {
+  version: 1;
+  entries: Record<string, LocalEntry>;
+}
+
 const COMMIT_HASH_RE = /^[0-9a-f]{40,64}$/i;
 
 function isCommitHash(value: unknown): value is string {
@@ -270,6 +302,258 @@ async function git(
   return { stdout, stderr };
 }
 
+/* ------------------------------------------------------------------ */
+/* Built-in snapshot store (used when Git is not installed)            */
+/* ------------------------------------------------------------------ */
+
+function localDir(gitDir: string): string {
+  return `${gitDir}.local`;
+}
+
+async function fileExists(path: string): Promise<boolean> {
+  try {
+    await lstat(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function isLocalStore(gitDir: string): Promise<boolean> {
+  try {
+    const marker = JSON.parse(await readFile(join(localDir(gitDir), "store.json"), "utf8"));
+    return marker?.version === LOCAL_STORE_VERSION;
+  } catch {
+    return false;
+  }
+}
+
+function localExcluded(relPath: string, isDir: boolean): boolean {
+  const parts = relPath.split("/");
+  const name = parts[parts.length - 1];
+  if (parts.some((part) => LOCAL_EXCLUDED_DIR_NAMES.has(part))) return true;
+  if (isDir && parts.length >= 2 && parts[parts.length - 2] === "Carthage" && name === "Build") return true;
+  if (!isDir && (name === ".DS_Store" || name.endsWith(".xcuserstate"))) return true;
+  return false;
+}
+
+function localRefFileName(refName: string): string {
+  return Buffer.from(refName, "utf8").toString("hex");
+}
+
+async function writeFileAtomic(path: string, data: string | Buffer): Promise<void> {
+  const tmp = `${path}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  await writeFile(tmp, data);
+  try {
+    await rename(tmp, path);
+  } catch (error) {
+    await rm(tmp, { force: true });
+    throw error;
+  }
+}
+
+async function initializeLocalStore(gitDir: string): Promise<void> {
+  const dir = localDir(gitDir);
+  await mkdir(join(dir, "blobs"), { recursive: true });
+  await mkdir(join(dir, "snapshots"), { recursive: true });
+  await mkdir(join(dir, "refs"), { recursive: true });
+  const marker = join(dir, "store.json");
+  if (!(await fileExists(marker))) {
+    await writeFileAtomic(marker, `${JSON.stringify({ version: LOCAL_STORE_VERSION })}\n`);
+  }
+}
+
+async function createLocalWorkspaceSnapshot(
+  gitDir: string,
+  workTree: string,
+  refName: string,
+): Promise<string> {
+  const dir = localDir(gitDir);
+  const blobsDir = join(dir, "blobs");
+  const snapshotsDir = join(dir, "snapshots");
+  await mkdir(blobsDir, { recursive: true });
+  await mkdir(snapshotsDir, { recursive: true });
+  const entries: Record<string, LocalEntry> = {};
+
+  const walk = async (absDir: string, relDir: string): Promise<void> => {
+    const names = await readdir(absDir);
+    names.sort();
+    for (const name of names) {
+      const abs = join(absDir, name);
+      const rel = relDir ? `${relDir}/${name}` : name;
+      const info = await lstat(abs);
+      if (localExcluded(rel, !info.isFile())) continue;
+      if (info.isSymbolicLink()) {
+        entries[rel] = { type: "link", target: await readlink(abs) };
+        continue;
+      }
+      if (info.isDirectory()) {
+        await walk(abs, rel);
+        continue;
+      }
+      if (!info.isFile()) continue;
+      const content = await readFile(abs);
+      const hash = createHash("sha256").update(content).digest("hex");
+      const blobPath = join(blobsDir, hash);
+      if (!(await fileExists(blobPath))) {
+        const tmp = join(
+          blobsDir,
+          `.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+        );
+        await writeFile(tmp, content);
+        try {
+          await rename(tmp, blobPath);
+        } catch (error) {
+          await rm(tmp, { force: true });
+          if (!(await fileExists(blobPath))) throw error;
+        }
+      }
+      entries[rel] = { type: "file", hash, size: info.size };
+    }
+  };
+
+  await walk(workTree, "");
+  const snapshot: LocalSnapshot = { version: 1, entries };
+  const serialized = JSON.stringify(snapshot);
+  const commit = createHash("sha256").update(serialized).digest("hex");
+  const snapshotPath = join(snapshotsDir, `${commit}.json`);
+  if (!(await fileExists(snapshotPath))) {
+    await writeFileAtomic(snapshotPath, serialized);
+  }
+  await updateSnapshotRef(gitDir, workTree, refName, commit);
+  return commit;
+}
+
+async function loadLocalSnapshot(gitDir: string, commit: string): Promise<LocalSnapshot> {
+  if (!isCommitHash(commit)) throw new Error("Invalid snapshot commit");
+  const raw = await readFile(join(localDir(gitDir), "snapshots", `${commit.toLowerCase()}.json`), "utf8");
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error("Snapshot state is corrupted");
+  }
+  const snapshot = parsed as Partial<LocalSnapshot> | null;
+  if (snapshot?.version !== 1 || !snapshot.entries || typeof snapshot.entries !== "object") {
+    throw new Error("Snapshot state is corrupted");
+  }
+  return snapshot as LocalSnapshot;
+}
+
+async function restoreLocalWorkspaceSnapshot(
+  gitDir: string,
+  workTree: string,
+  currentCommit: string,
+  targetCommit: string,
+  attemptRollback = true,
+): Promise<number> {
+  const current = await loadLocalSnapshot(gitDir, currentCommit);
+  const target = await loadLocalSnapshot(gitDir, targetCommit);
+  const allPaths = new Set([...Object.keys(current.entries), ...Object.keys(target.entries)]);
+  const changes: Array<{ path: string; before?: LocalEntry; after?: LocalEntry }> = [];
+  for (const path of [...allPaths].sort()) {
+    const before = current.entries[path];
+    const after = target.entries[path];
+    if (JSON.stringify(before) === JSON.stringify(after)) continue;
+    changes.push({ path, before, after });
+  }
+  if (changes.length === 0) return 0;
+
+  const messages = MESSAGES[detectLocale()];
+  const unsafe: string[] = [];
+  for (const change of changes) {
+    const absolute = assertSafeRelativePath(workTree, change.path, messages);
+    if (
+      change.before?.type === "link" ||
+      change.after?.type === "link" ||
+      (await pathHasLinkedAncestor(workTree, absolute))
+    ) {
+      unsafe.push(change.path);
+    }
+  }
+  if (unsafe.length > 0) {
+    const shown = unsafe.slice(0, 5).join(", ");
+    throw new Error(messages.linkedPaths(shown, Math.max(0, unsafe.length - 5)));
+  }
+
+  try {
+    for (const change of changes) {
+      if (change.after) continue;
+      const absolute = assertSafeRelativePath(workTree, change.path, messages);
+      await rm(absolute, { force: true });
+      await removeEmptyParents(workTree, absolute);
+    }
+    for (const change of changes) {
+      const entry = change.after;
+      if (!entry) continue;
+      if (entry.type !== "file" || !/^[0-9a-f]{64}$/i.test(entry.hash)) {
+        throw new Error(messages.invalidSnapshotPath);
+      }
+      const absolute = assertSafeRelativePath(workTree, change.path, messages);
+      const blobPath = join(localDir(gitDir), "blobs", entry.hash.toLowerCase());
+      await mkdir(dirname(absolute), { recursive: true });
+      const tmp = `${absolute}.terai-rewind-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+      try {
+        await copyFile(blobPath, tmp);
+        await rm(absolute, { force: true });
+        await rename(tmp, absolute);
+      } catch (error) {
+        await rm(tmp, { force: true });
+        throw error;
+      }
+    }
+  } catch (error) {
+    if (attemptRollback) {
+      try {
+        await restoreLocalWorkspaceSnapshot(gitDir, workTree, targetCommit, currentCommit, false);
+      } catch (rollbackError) {
+        const original = error instanceof Error ? error.message : String(error);
+        const rollback = rollbackError instanceof Error ? rollbackError.message : String(rollbackError);
+        throw new Error(`${original} (rollback also failed: ${rollback})`);
+      }
+    }
+    throw error;
+  }
+  return changes.length;
+}
+
+async function snapshotExists(gitDir: string, workTree: string, commit: string): Promise<boolean> {
+  if (!isCommitHash(commit)) return false;
+  if (await isLocalStore(gitDir)) {
+    return fileExists(join(localDir(gitDir), "snapshots", `${commit.toLowerCase()}.json`));
+  }
+  try {
+    await git(gitDir, workTree, ["cat-file", "-e", `${commit}^{commit}`]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function deleteSnapshotRef(gitDir: string, workTree: string, refName: string): Promise<void> {
+  if (await isLocalStore(gitDir)) {
+    await rm(join(localDir(gitDir), "refs", localRefFileName(refName)), { force: true });
+    return;
+  }
+  await git(gitDir, workTree, ["update-ref", "-d", refName]);
+}
+
+async function pruneMissingSnapshots(manifest: Manifest, gitDir: string, workTree: string): Promise<void> {
+  const kept: string[] = [];
+  for (const id of manifest.order) {
+    const checkpoint = manifest.checkpoints[id];
+    if (checkpoint && (await snapshotExists(gitDir, workTree, checkpoint.commit))) {
+      kept.push(id);
+    } else {
+      delete manifest.checkpoints[id];
+    }
+  }
+  manifest.order = kept;
+  if (manifest.redo && !(await snapshotExists(gitDir, workTree, manifest.redo.commit))) {
+    manifest.redo = undefined;
+  }
+}
+
 async function saveManifest(stateDir: string, manifest: Manifest): Promise<void> {
   const path = join(stateDir, "manifest.json");
   const temporary = `${path}.tmp-${process.pid}-${Date.now()}`;
@@ -332,14 +616,30 @@ async function loadManifest(
 }
 
 export async function initializeShadowRepository(gitDir: string, workTree: string): Promise<void> {
+  if (await isLocalStore(gitDir)) {
+    await initializeLocalStore(gitDir);
+    return;
+  }
   await mkdir(gitDir, { recursive: true });
   try {
     await git(gitDir, workTree, ["rev-parse", "--is-bare-repository"]);
   } catch {
-    await execFileAsync("git", ["init", "--bare", gitDir], {
-      timeout: GIT_TIMEOUT_MS,
-      encoding: "utf8",
-    });
+    try {
+      await execFileAsync("git", ["init", "--bare", gitDir], {
+        timeout: GIT_TIMEOUT_MS,
+        encoding: "utf8",
+      });
+    } catch (error) {
+      try {
+        // Git is missing or unusable: keep snapshots in a self-contained local store.
+        await initializeLocalStore(gitDir);
+        return;
+      } catch (localError) {
+        const gitMessage = error instanceof Error ? error.message : String(error);
+        const localMessage = localError instanceof Error ? localError.message : String(localError);
+        throw new Error(`${gitMessage} (local snapshot store also failed: ${localMessage})`);
+      }
+    }
   }
 
   const attributesPath = join(gitDir, "info", "attributes");
@@ -379,6 +679,12 @@ async function updateSnapshotRef(
   refName: string,
   commit: string,
 ): Promise<void> {
+  if (await isLocalStore(gitDir)) {
+    const refFile = join(localDir(gitDir), "refs", localRefFileName(refName));
+    await mkdir(dirname(refFile), { recursive: true });
+    await writeFileAtomic(refFile, `${commit}\n`);
+    return;
+  }
   await git(gitDir, workTree, ["update-ref", refName, commit]);
 }
 
@@ -475,6 +781,9 @@ export async function createWorkspaceSnapshot(
   refName: string,
   message: string,
 ): Promise<string> {
+  if (await isLocalStore(gitDir)) {
+    return createLocalWorkspaceSnapshot(gitDir, workTree, refName);
+  }
   const indexPath = join(gitDir, `rewind-index-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`);
   const env = { GIT_INDEX_FILE: indexPath };
 
@@ -609,6 +918,9 @@ export async function restoreWorkspaceSnapshot(
   targetCommit: string,
   attemptRollback = true,
 ): Promise<number> {
+  if (await isLocalStore(gitDir)) {
+    return restoreLocalWorkspaceSnapshot(gitDir, workTree, currentCommit, targetCommit, attemptRollback);
+  }
   if (!isCommitHash(currentCommit) || !isCommitHash(targetCommit)) {
     throw new Error("Invalid snapshot commit");
   }
@@ -722,11 +1034,7 @@ async function mergeSessionCheckpoints(
   for (const entry of entries) {
     const checkpoint = checkpointFromCustomEntry(entry);
     if (!checkpoint || existing.has(checkpoint.entryId)) continue;
-    try {
-      await git(gitDir, workTree, ["cat-file", "-e", `${checkpoint.commit}^{commit}`]);
-    } catch {
-      continue;
-    }
+    if (!(await snapshotExists(gitDir, workTree, checkpoint.commit))) continue;
     manifest.checkpoints[checkpoint.entryId] = checkpoint;
     manifest.order = manifest.order.filter((id) => id !== checkpoint.entryId);
     manifest.order.push(checkpoint.entryId);
@@ -760,7 +1068,7 @@ async function pruneCheckpoints(state: RuntimeState): Promise<void> {
     if (!oldest) break;
     delete manifest.checkpoints[oldest];
     try {
-      await git(state.gitDir, state.cwd, ["update-ref", "-d", checkpointRef(oldest)]);
+      await deleteSnapshotRef(state.gitDir, state.cwd, checkpointRef(oldest));
     } catch {
       // Ref cleanup is best effort; manifest pruning still bounds the visible history.
     }
@@ -803,6 +1111,9 @@ export default function claudeRewind(pi: ExtensionAPI): void {
           gitDir,
           ctx.cwd,
         );
+      }
+      if (await isLocalStore(gitDir)) {
+        await pruneMissingSnapshots(state.manifest, gitDir, ctx.cwd);
       }
       state.pending = undefined;
       state.ready = true;
